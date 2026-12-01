@@ -21,6 +21,8 @@ import {
   assertJobId,
   collectBounded,
   describeSshError,
+  detectShellMismatch,
+  isConnectionError,
   jobScript,
   loadSsh2,
   makeJobId,
@@ -526,4 +528,43 @@ test('JobManager.start resolves the home through the client when not cached', as
 test('JobManager.start fails when the job directory cannot be created', async () => {
   const jobs = new JobManager({ exec: async () => ({ stdout: '', stderr: 'permission denied', exitCode: 1 }) });
   await assert.rejects(() => jobs.start(cachedHomeClient(), { command: 'x', jobId: JOB }), /could not create the job directory/);
+});
+
+// ---------------------------------------------------------------- 0.4.0 新增 ---
+
+test('detectShellMismatch：PowerShell 命令发到 Linux → 给出 bash 等价建议', () => {
+  const mismatch = detectShellMismatch('Get-CimInstance Win32_OperatingSystem | Select-Object -First 5', 'linux');
+  assert.ok(mismatch !== null);
+  assert.equal(mismatch.found, 'PowerShell');
+  assert.ok(mismatch.expected.includes('bash'));
+  assert.ok(mismatch.hint.includes('ls'));
+});
+
+test('detectShellMismatch：bash 命令发到 Windows → 给出 PowerShell 等价建议', () => {
+  const mismatch = detectShellMismatch('sudo apt-get install -y ffmpeg', 'windows');
+  assert.ok(mismatch !== null);
+  assert.equal(mismatch.found, 'bash/sh');
+  assert.ok(mismatch.hint.includes('winget') || mismatch.hint.includes('choco'));
+});
+
+test('detectShellMismatch：正常命令不误报（宁可漏报不可误报）', () => {
+  assert.equal(detectShellMismatch('ls -la && cat /proc/cpuinfo', 'linux'), null);
+  assert.equal(detectShellMismatch('nvidia-smi; python train.py --epochs 3', 'linux'), null);
+  assert.equal(detectShellMismatch('Get-ChildItem E:\data | Sort-Object Length', 'windows'), null);
+  assert.equal(detectShellMismatch('', 'linux'), null);
+});
+
+test('isConnectionError：连接级错误可重试，命令失败不可重试', () => {
+  // 现场（2026-12-01）：这些错误 40 分钟内反复出现，每次都要模型重发一轮。
+  for (const message of [
+    'dsh-ssh: connection to Administrator@host:22 failed: the SSH handshake timed out',
+    'dsh-ssh: could not open a command channel: No response from server',
+    'connect ECONNRESET 10.0.0.1:22',
+    'getaddrinfo ENOTFOUND host',
+  ]) {
+    assert.equal(isConnectionError(new Error(message)), true, message);
+  }
+  // 命令本身退出非零 / 普通业务错误：不重试（重试会重复副作用）。
+  assert.equal(isConnectionError(new Error('command exited with code 1')), false);
+  assert.equal(isConnectionError(new Error('authentication failed')), false);
 });

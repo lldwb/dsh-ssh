@@ -4,6 +4,31 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/0.0.1/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 0.4.0 — 2026-12-01
+
+### 新增：连接级重试与熔断、平台错配预检、超时可执行提示
+
+**背景（真实会话统计）**：一个远程训练会话里 801 次 SSH 调用，p90 37.7 秒、p99 181 秒、
+最长 50,236 秒；错误里 `the SSH handshake timed out` 19 次、`could not open a command channel` 6 次、
+DNS 解析失败 3 次——都是**连接层**问题，却每次都要模型重发一轮；另有 PowerShell 命令发到 Linux 主机
+导致的 `bash: syntax error`，以及长命令超时后重复执行。
+
+**改动**：
+
+- **连接级自动重试**：握手超时 / 通道打不开 / DNS / ECONNRESET 等连接错误自动重试（`retries` 默认 1，
+  退避 `retryBackoffMs` 默认 400ms）；**命令本身非零退出不重试**（避免重复副作用）。
+- **熔断**：同一主机连续连接失败 `connectFailureThreshold`（默认 3）次后熔断 `connectCooldownMs`
+  （默认 60s），熔断期内直接返回可执行错误（"先检查网络与主机状态，不要原地重试"）。
+- **平台错配预检**：`ssh_exec` / `ssh_job` 在发送前检测「PowerShell 语法 → POSIX 主机」与
+  「bash 语法 → Windows 主机」，直接给出等价写法建议，而不是让远端 shell 抛语法错误。
+- **超时提示**：`ssh_exec` 超时结果明确说明"远端进程可能仍在运行、长任务改用 `ssh_job` 起任务再查日志"，
+  避免重复执行同一条长命令。
+
+### 验证
+
+- `node --test "test/**/*.test.mjs"` → 224 tests / 224 pass / 0 fail；
+- 新增用例：平台错配双向检测与不误报、连接级错误分类（可重试 vs 不可重试）。
+
 ## 0.3.1 — 2026-11-27
 
 ### Fixed

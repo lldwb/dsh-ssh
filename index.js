@@ -104,6 +104,14 @@ export const Config = z.object({
   defaultHost: z.string().default('').volatile(),
   maxOutputBytes: z.number().step(1).min(1024).max(1048576).default(65536).volatile(),
   connectTimeoutMs: z.number().step(1000).min(1000).max(120000).default(15000).volatile(),
+  // 连接级失败（握手超时 / 通道打不开 / DNS 失败）的自动重试次数。命令本身非零退出不重试。
+  retries: z.number().step(1).min(0).max(3).default(1).volatile(),
+  // 每次重试前的退避（毫秒）。
+  retryBackoffMs: z.number().step(50).min(0).max(5000).default(400).volatile(),
+  // 同一主机连续连接失败多少次后熔断（熔断期内直接返回可执行错误，不再空转重试）。
+  connectFailureThreshold: z.number().step(1).min(1).max(10).default(3).volatile(),
+  // 熔断冷却时长（毫秒）。冷却期内调用直接失败并提示检查网络/主机。
+  connectCooldownMs: z.number().step(1000).min(1000).max(600000).default(60000).volatile(),
   // Which side does the downloading in `ssh_fetch`. On by default: a rented GPU
   // box often has slow, metered or filtered outbound access while the desktop has
   // a proxy, so "download here, then upload" is the safer default; switching it
@@ -258,6 +266,11 @@ export function apply(ctx, config) {
     defaultHost: String(readOption(config, 'defaultHost', '')),
     maxOutputBytes: Number(readOption(config, 'maxOutputBytes', 65536)),
     connectTimeoutMs: Number(readOption(config, 'connectTimeoutMs', 15000)),
+    // 0.4.0：连接级重试与熔断（现场：40 分钟内 19 次握手超时、6 次通道失败反复空转）。
+    retries: Number(readOption(config, 'retries', 1)),
+    retryBackoffMs: Number(readOption(config, 'retryBackoffMs', 400)),
+    connectFailureThreshold: Number(readOption(config, 'connectFailureThreshold', 3)),
+    connectCooldownMs: Number(readOption(config, 'connectCooldownMs', 60000)),
     preferLocalRelay: readOption(config, 'preferLocalRelay', true) !== false,
   });
 
