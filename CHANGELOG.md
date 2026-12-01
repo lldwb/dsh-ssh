@@ -4,6 +4,36 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/0.0.1/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 0.5.0 — 2026-12-01
+
+### 新增：本机中转优先（系统代理 + 测速回退），服务器缺依赖时先本地下再上传
+
+**实测依据**（2026-12-01，PyPI 55MB pyarrow wheel）：
+
+| 路径 | 实测速度 | 55MB 预计耗时 |
+|---|---|---|
+| 本机直连（不走代理） | 156 KB/s | ~350 s |
+| **本机走系统代理** | **903 KB/s** | **~61 s** |
+| 本机上传到云 GPU（SFTP） | 4.75 MB/s | ~12 s |
+| 云主机直连 PyPI | 501 KB/s | ~110 s |
+
+结论：**本机走代理再上传（~73 s）比服务器直连（110 s）快约 1.5 倍**；不走代理反而慢 3 倍。
+
+**改动**：
+
+- `ssh_fetch` 的 local-relay 改为**默认走系统代理**下载（自动读 `HTTPS_PROXY` 等环境变量，
+  Windows 上读注册表 `Internet Settings` 的 `ProxyEnable`/`ProxyServer`），并实测下载速度；
+  低于 `localRelayFloorKBps`（默认 256 KB/s）且文件 ≥512KB 时**自动回退服务器直连**，摘要里写明原因。
+  显式 `mode="local-relay"` 不参与回退；`localRelayFloorKBps: 0` 表示永不回退。
+- 新增配置：`downloadBackend`（auto/curl/fetch）、`systemProxy`、`proxyUrl`、`localRelayFloorKBps`。
+- 技能文档新增「服务器缺依赖 / 装包很慢：本机下载 → 上传 → 本地安装」工作流与判据。
+
+### 验证
+
+- `node --test "test/**/*.test.mjs"` → 233 tests / 233 pass / 0 fail；
+- 新增用例：代理解析（env / 注册表 / 手动）、`NO_PROXY` 匹配、判速（小样本不判、阈值 0 不回退）、
+  三条 `ssh_fetch` 回退行为（自动回退 / 永不回退 / 显式模式不回退）。
+
 ## 0.4.0 — 2026-12-01
 
 ### 新增：连接级重试与熔断、平台错配预检、超时可执行提示

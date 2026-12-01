@@ -313,3 +313,36 @@ test('ssh_fetch remote-direct: a ~ remote path is expanded before the command is
   assert.equal(value.remotePath, '/root/dl/f.bin');
   assert.ok(commands.some((command) => command.includes(`-o '/root/dl/f.bin'`)));
 });
+
+// ───────────────────── 0.5.0：本地太慢 → 回退服务器直连 ─────────────────────
+
+test('0.5.0：本机下载太慢时，auto 模式自动回退服务器直连（并在摘要里说明原因）', async (t) => {
+  // 用超大阈值强制判定「本机太慢」，同时给一个 ≥512KB 的响应让判速生效。
+  const body = 'x'.repeat(600 * 1024);
+  fakeGlobalFetch(t, async () => okResponse(body));
+  const { commands, stream, sftp } = remoteDirectEnv();
+  const { byName } = toolsFor({ clientStream: stream, sftpSession: sftp }, { localRelayFloorKBps: 1000000000 });
+  const value = await byName.get('ssh_fetch').execute({ url: URL_BASE, remotePath: '/root/dl/file.bin' });
+  assert.equal(value.ok, true, value.summary);
+  assert.equal(value.mode, 'remote-direct', '应当回退为服务器直连');
+  assert.ok(value.summary.includes('回退'), value.summary);
+  assert.ok(commands.some((command) => command.includes('command -v curl')), '应当真的在服务器上调用 curl/wget');
+});
+
+test('0.5.0：localRelayFloorKBps=0（从不回退）时，即使很慢也坚持本地中转', async (t) => {
+  const body = 'x'.repeat(600 * 1024);
+  fakeGlobalFetch(t, async () => okResponse(body));
+  const { byName } = toolsFor({}, { localRelayFloorKBps: 0 });
+  const value = await byName.get('ssh_fetch').execute({ url: URL_BASE, remotePath: '/tmp/local.bin' });
+  assert.equal(value.ok, true, value.summary);
+  assert.equal(value.mode, 'local-relay');
+});
+
+test('0.5.0：显式 mode="local-relay" 时不回退（调用方明确要本地中转）', async (t) => {
+  const body = 'x'.repeat(600 * 1024);
+  fakeGlobalFetch(t, async () => okResponse(body));
+  const { byName } = toolsFor({}, { localRelayFloorKBps: 100000 });
+  const value = await byName.get('ssh_fetch').execute({ url: URL_BASE, remotePath: '/tmp/explicit.bin', mode: 'local-relay' });
+  assert.equal(value.ok, true, value.summary);
+  assert.equal(value.mode, 'local-relay', '显式模式不能被回退覆盖');
+});

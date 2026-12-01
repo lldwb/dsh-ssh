@@ -108,6 +108,16 @@ export const Config = z.object({
   retries: z.number().step(1).min(0).max(3).default(1).volatile(),
   // 每次重试前的退避（毫秒）。
   retryBackoffMs: z.number().step(50).min(0).max(5000).default(400).volatile(),
+  // 0.5.0：本机下载后端。auto = 有 curl 就用 curl（可走系统代理），否则用 fetch；
+  // curl 能直接吃 Windows 系统代理，fetch（undici）默认直连。
+  downloadBackend: z.union([z.const('auto'), z.const('curl'), z.const('fetch')]).default('auto').volatile(),
+  // 本机下载是否使用系统代理（Windows 系统代理不写进环境变量，只能读注册表）。
+  systemProxy: z.boolean().default(true).volatile(),
+  // 手动指定代理（优先于系统代理探测）；空 = 自动探测。
+  proxyUrl: z.string().default('').volatile(),
+  // 本机下载速度低于该阈值（KB/s）时，auto 模式回退为「服务器直连下载」。
+  // 0 = 永不回退（始终本地下载后上传）。
+  localRelayFloorKBps: z.number().step(1).min(0).max(1000000).default(256).volatile(),
   // 同一主机连续连接失败多少次后熔断（熔断期内直接返回可执行错误，不再空转重试）。
   connectFailureThreshold: z.number().step(1).min(1).max(10).default(3).volatile(),
   // 熔断冷却时长（毫秒）。冷却期内调用直接失败并提示检查网络/主机。
@@ -266,6 +276,11 @@ export function apply(ctx, config) {
     defaultHost: String(readOption(config, 'defaultHost', '')),
     maxOutputBytes: Number(readOption(config, 'maxOutputBytes', 65536)),
     connectTimeoutMs: Number(readOption(config, 'connectTimeoutMs', 15000)),
+    // 0.5.0：本机下载后端 / 系统代理 / 回退阈值（PyPI 实测：直连 156 KB/s、走系统代理 903 KB/s）。
+    downloadBackend: String(readOption(config, 'downloadBackend', 'auto')),
+    systemProxy: readOption(config, 'systemProxy', true) !== false,
+    proxyUrl: String(readOption(config, 'proxyUrl', '')),
+    localRelayFloorKBps: Number(readOption(config, 'localRelayFloorKBps', 256)),
     // 0.4.0：连接级重试与熔断（现场：40 分钟内 19 次握手超时、6 次通道失败反复空转）。
     retries: Number(readOption(config, 'retries', 1)),
     retryBackoffMs: Number(readOption(config, 'retryBackoffMs', 400)),

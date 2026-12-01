@@ -241,6 +241,11 @@ export function toolsFor(env = {}, optionOverrides = {}) {
     maxOutputBytes: 65536,
     connectTimeoutMs: 15000,
     preferLocalRelay: true,
+    // 0.5.0：单测用 fetch 后端（这样 fakeGlobalFetch 能接管），并关掉系统代理探测
+    // （否则会去读 Windows 注册表，测试依赖宿主环境）。功能相关的用例显式覆盖这两项。
+    downloadBackend: 'fetch',
+    systemProxy: false,
+    localRelayFloorKBps: 256,
     ...optionOverrides,
   });
   const tools = buildTools({}, { service: fake.service, options });

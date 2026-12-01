@@ -332,6 +332,10 @@ ssh_download host="gpu" remotePath="runs/best.pt" localPath="D:\\runs\\best.pt"
 | `defaultHost` | `""` | — | 工具没传 `host` 时默认用哪台服务器；空串表示必须显式指定 | 下一次工具调用 |
 | `maxOutputBytes` | `65536` | 1024–1048576 | `ssh_exec` 的单流输出上限，也是 `ssh_job log` 的默认 `maxBytes` | 下一次工具调用 |
 | `connectTimeoutMs` | `15000` | 1000–120000 | 建立 SSH 连接的超时 | 下一次连接（每次连接前从配置同步到连接池） |
+| `downloadBackend` | `auto` | auto/curl/fetch | 本机下载用什么：`auto` = 有 curl 用 curl（可走系统代理），否则 fetch；`fetch` 强制内置下载器 | 下一次本机下载 |
+| `systemProxy` | `true` | — | 本机下载是否使用系统代理（Windows 系统代理在注册表里，插件会读取 `ProxyEnable`/`ProxyServer`） | 下一次本机下载 |
+| `proxyUrl` | `''` | — | 手动指定代理（优先于系统代理探测），例如 `http://127.0.0.1:7890` | 下一次本机下载 |
+| `localRelayFloorKBps` | `256` | 0–1000000 | `ssh_fetch` 本地中转时，本机下载低于该速度（KB/s）且文件 ≥512KB 就自动回退服务器直连；`0` = 永不回退 | 下一次 `ssh_fetch` |
 | `preferLocalRelay` | `true` | — | `ssh_fetch` 不传 `mode` 时的默认模式：`true` = 本机下载后上传（`local-relay`），`false` = 服务器直接下载（`remote-direct`） | 下一次 `ssh_fetch` 调用 |
 | `onDemand` | `true` | — | 六个 `ssh_*` 工具是否按需加载：`true` = 加载 `ssh-remote` skill 后才出现，`false` = 常驻 | **下一次插件加载**（禁用再启用 / 重启），不是下一次工具调用 |
 | `remoteDesktop` | `true` | — | 是否注册远程桌面组件（两个 `ssh_desktop_*` 工具 + `ssh-remote-desktop` skill）。`false` 时整组不注册 | **下一次插件加载** |

@@ -83,13 +83,31 @@ ssh_fetch { host: "gpu", url: "https://example.com/w.pt", remotePath: "w.pt", mo
 ssh_fetch { host: "gpu", url: "https://example.com/w.pt", remotePath: "w.pt", mode: "remote-direct" }
 ```
 
-- **`local-relay`**：在本机流式下载到临时文件，再 SFTP 上传，结束清理临时文件。
+- **`local-relay`（默认）**：在本机下载（**自动走系统代理**）到临时文件，再 SFTP 上传，结束清理临时文件。
+  实测（2026-12-01，PyPI 55MB wheel）：本机直连 156 KB/s、走系统代理 903 KB/s、上传 4.75 MB/s、
+  云主机直连 PyPI 只有 501 KB/s —— **本机走代理再上传（约 73 秒）明显快于服务器直连（110 秒）**。
   适合**服务器外网慢/限速/被墙**，或本机有代理而服务器没有。
 - **`remote-direct`**：在服务器上 `curl`/`wget`。适合**文件大、服务器带宽好**、不想占本机
   磁盘与出口。服务器没有 `curl`/`wget` 会报错并提示改用 `local-relay`。
-- `mode` 不传或 `auto` → 跟随配置 `preferLocalRelay`（默认 `true` = local-relay）。
-  拿不准就用默认：多花本机一点带宽，但不会因为服务器连不上外网而失败。
-  返回里的 `mode` 是**实际生效**的模式。`timeoutSec` 默认 600。
+- `mode` 不传或 `auto` → **本地中转**（`preferLocalRelay` 默认 `true`）。
+  走本地中转时，插件会实测本机下载速度：**低于 `localRelayFloorKBps`（默认 256 KB/s）且文件够大（≥512KB）**
+  时自动回退「服务器直连」，并在返回摘要里写明回退原因；`localRelayFloorKBps: 0` 表示永不回退。
+  显式传 `mode` 时不做任何回退。
+  返回里的 `mode` 是**实际生效**的模式（`local-relay` 或 `remote-direct`）。`timeoutSec` 默认 600。
+
+## 3.1 服务器缺依赖 / 装包很慢：优先「本机下载 → 上传 → 本地安装」
+
+服务器上 `pip install` / `npm install` / `apt install` 慢或失败时（国内云主机访问 PyPI 常被限速），
+**不要反复重试服务器直连**，改成三段：
+
+1. **本机下载 wheel/安装包**（本机有系统代理，通常快得多）：
+   `ssh_fetch` 对 **URL → 服务器** 是最省事的；只是要下载到本机时用本机 curl/PowerShell（走系统代理）。
+2. **上传**：`ssh_upload`（大文件先打包，SFTP 传单文件快过传很多小文件）。
+3. **本地安装**：`ssh_exec` 执行 `pip install /path/pkg.whl`（wheel 与目标 Python ABI 要对上，
+   `cp311` 只能装到 3.11；不知道远端版本就先 `python -V`）。
+
+判据：服务器直连 `pip` 的单包下载速度 < 300 KB/s，或者出现 `Read timed out` / `Connection reset`，
+就切这套流程，而不是继续等。
 
 ## 4. `ssh_job`：后台长任务
 
