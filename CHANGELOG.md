@@ -4,6 +4,44 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/0.0.1/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 0.6.0 — 2026-12-01
+
+### 新增：`ssh_deps` —— 远程依赖「先查 → 本机下载（系统代理）→ 上传 → 离线安装 → 验证」
+
+把之前手工拼接的流程固化成工具（参考真实会话里验证过的离线 wheel 安装做法）：
+
+1. **先查机器有没有**：远端 `python3 -V` + `uname -m` 探平台，逐个 `import` 检查；
+   已有的包不动，不浪费一次下载/上传；
+2. **本机下载**：`pip download --only-binary=:all: --platform <manylinux> --python-version <ver> --abi cp3XX`，
+   自动读系统代理（Windows 注册表 / 环境变量）；
+3. **测速回退**：本机下载低于 `localRelayFloorKBps` 或失败 → 回退服务器直连并说明原因；
+4. **上传 + 离线安装**：SFTP 上传 wheelhouse，远端 `pip install --no-index --find-links=<dir>`，
+   随后再 `import` 验证（不是看 pip 说成功就算）；
+5. **异常即返回**：缺 python / 缺 pip / wheel 平台不匹配 / 磁盘满 / 无权限，都返回原始输出与下一步动作，
+   不做无意义重试。
+
+输出里 `mode` 说明实际路径（`already-satisfied` / `local-relay` / `remote-direct`），
+`evidence` 保留每一步的原始输出，方便核对。
+
+### 实测（真实远端，2026-12-01）
+
+- **端到端跑通**：目标 mac-mini（macOS arm64 / Python 3.9，缺 `tabulate`）——本机 `pip download`
+  下载 `tabulate-0.9.0-py3-none-any.whl`（35 KB）→ 上传 34.4 KiB → 远端 `pip install --no-index --find-links`
+  成功 → `import tabulate` 验证 0.9.0；随后卸载清理。
+- **发现并修掉两个真实缺口**：
+  1. **跨 OS 平台标签**：只处理 Linux 会把 macOS 目标下成 Windows wheel；现在按 `uname -s` 区分
+     `linux`（manylinux）与 `darwin`（macosx_11_0_arm64 / macosx_10_9_x86_64），未知平台直接回退服务器直连；
+  2. **本机 Python 不可用**：本机 `python.exe` 实测是 Windows 商店占位符（`pip` 不存在），原来会静默失败；
+     现在按「配置 → DSH 自带 runtime Python → PATH」顺序找**真能跑 pip** 的解释器，都找不到就明确回退。
+- 另一个真实远端（云 GPU pod）实测 **Python 被裁剪、无 pip/ensurepip**：`ssh_deps` 会直接返回
+  「先 `python3 -m ensurepip --upgrade`」的可执行错误，而不是卡在下载。
+
+### 验证
+
+- `node --test "test/**/*.test.mjs"` → 243 tests / 243 pass / 0 fail；
+- 新增 `test/deps.test.mjs`：包名校验、版本解析、平台标签、pip 参数（含"离线必须 --no-index"）、
+  安装结果归类、失败建议、已有/缺失拆分、字节统计。
+
 ## 0.5.0 — 2026-12-01
 
 ### 新增：本机中转优先（系统代理 + 测速回退），服务器缺依赖时先本地下再上传

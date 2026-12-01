@@ -756,7 +756,7 @@ test('two on-demand groups: loading one skill must not reveal the other', async 
 
     const names = harness.registrations.map((entry) => entry.tool.name).sort();
     assert.deepEqual(names, [...[
-      'ssh_host', 'ssh_exec', 'ssh_upload', 'ssh_download', 'ssh_fetch', 'ssh_job',
+      'ssh_host', 'ssh_exec', 'ssh_upload', 'ssh_download', 'ssh_fetch', 'ssh_job', 'ssh_deps',
       'ssh_desktop_screen', 'ssh_desktop_action',
     ]].sort());
 
@@ -810,7 +810,7 @@ test('remoteDesktop:false registers neither the remote tools nor the skill', asy
       config: { remoteDesktop: false },
     });
     const names = harness.registrations.map((entry) => entry.tool.name);
-    assert.equal(names.length, 6, `expected the six ssh tools, got ${names.join(',')}`);
+    assert.equal(names.length, 7, `expected the seven ssh tools, got ${names.join(',')}`);
     assert.equal(harness.skills.length, 1);
     assert.equal(harness.skills[0].name, 'ssh-remote');
   } finally {
@@ -832,7 +832,7 @@ test('without an installed dsh-desktop-control the component stays inactive with
       skillVisibleRef: { value: true },
       config: {},
     });
-    assert.equal(harness.registrations.length, 6);
+    assert.equal(harness.registrations.length, 7);
     assert.equal(harness.skills.length, 1);
     // The ssh group still works.
     const sshEntry = harness.registrations.find((entry) => entry.tool.name === 'ssh_host');

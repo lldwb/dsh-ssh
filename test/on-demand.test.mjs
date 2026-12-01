@@ -27,7 +27,7 @@ const { apply, Config, readOption } = await import('../index.js');
 const { SKILL_NAME } = await import('../lib/skill.mjs');
 
 /** 本插件的六个工具名（顺序与 `buildTools()` 的返回一致）。 */
-const EXPECTED_TOOLS = ['ssh_host', 'ssh_exec', 'ssh_upload', 'ssh_download', 'ssh_fetch', 'ssh_job'];
+const EXPECTED_TOOLS = ['ssh_host', 'ssh_exec', 'ssh_upload', 'ssh_download', 'ssh_fetch', 'ssh_job', 'ssh_deps'];
 
 /**
  * 造一个够 `apply()` 用的 mock ctx。
@@ -136,9 +136,9 @@ function createAgent(headerTools = [], options = {}) {
   };
 }
 
-test('1.2.0：默认 onDemand 开，六个工具都带 when', () => {
+test('1.2.0：默认 onDemand 开，七个工具都带 when', () => {
   const { registrations } = mount();
-  assert.equal(registrations.length, 6, '应注册 6 个工具');
+  assert.equal(registrations.length, 7, '应注册 7 个工具（0.6.0 起含 ssh_deps）');
   assert.deepEqual(
     registrations.map((entry) => entry.tool.name).sort(),
     [...EXPECTED_TOOLS].sort(),
@@ -204,7 +204,7 @@ test('1.2.0：agent 未定义时放行（系统视图不门控）', () => {
 
 test('1.2.0：fail-open —— 该模式没有 skill 工具时不门控', () => {
   const { when, registrations } = mount({ skillVisible: false });
-  assert.equal(registrations.length, 6, '工具仍应注册');
+  assert.equal(registrations.length, 7, '工具仍应注册');
   for (const entry of registrations) {
     assert.equal(typeof entry.options.when, 'function', 'when 仍然挂上，只是判定恒真');
   }
@@ -213,7 +213,7 @@ test('1.2.0：fail-open —— 该模式没有 skill 工具时不门控', () => 
 
 test('1.2.0：onDemand:false 时注册不带 when（老行为）', () => {
   const { registrations } = mount({ config: { onDemand: false } });
-  assert.equal(registrations.length, 6);
+  assert.equal(registrations.length, 7);
   for (const entry of registrations) {
     assert.equal(entry.options.when, undefined, `${entry.tool.name} 不该带 when`);
   }
@@ -247,7 +247,7 @@ test('1.2.0：skills 服务已注册 ssh-remote 说明书，正文声明了“�
 
 test('1.2.0：没有 skills 服务时 apply 不崩，工具照常注册', () => {
   const { registrations, skills } = mount({ services: [] });
-  assert.equal(registrations.length, 6, '没有 skills 服务也要注册工具');
+  assert.equal(registrations.length, 7, '没有 skills 服务也要注册工具');
   assert.equal(skills.length, 0, '没有 skills 服务就跳过 skill 注册');
   for (const entry of registrations) {
     assert.equal(typeof entry.options.when, 'function');

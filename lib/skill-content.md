@@ -35,6 +35,7 @@ ssh_host { action: "test", name: "gpu" }                      # 连一下，返�
 | 服务器 → 本地 取文件/目录 | `ssh_download` |
 | 把 URL 上的文件弄到服务器 | `ssh_fetch` |
 | 会跑很久的任务（训练/编译/大下载） | `ssh_job` |
+| 需要装 Python 依赖（缺 wheel 就慢到装不上） | `ssh_deps` |
 
 **判据只有一条：这条命令会不会跑超过几十秒？** 会 → `ssh_job`；不会 → `ssh_exec`。
 `ssh_exec` 会**等命令结束**并把输出带回来（`timeoutSec` 默认 120），拿它跑训练只会被超时掐断，
@@ -95,7 +96,26 @@ ssh_fetch { host: "gpu", url: "https://example.com/w.pt", remotePath: "w.pt", mo
   显式传 `mode` 时不做任何回退。
   返回里的 `mode` 是**实际生效**的模式（`local-relay` 或 `remote-direct`）。`timeoutSec` 默认 600。
 
-## 3.1 服务器缺依赖 / 装包很慢：优先「本机下载 → 上传 → 本地安装」
+## 3.1 装依赖：直接用 `ssh_deps`（先查有没有，缺了才本机下载再上传）
+
+`ssh_deps` 把整条链路固化成一个调用，**不要自己拼 `pip install` / `pip download` 命令**：
+
+```text
+ssh_deps { host: "gpu", packages: "torch torchvision" }                 # 缺什么装什么
+ssh_deps { host: "gpu", packages: "torch", action: "check" }            # 只查有没有
+ssh_deps { host: "gpu", packages: "torch", python: "/data/venv/bin/python" }  # 指定解释器
+```
+
+流程（每一步都有原始输出进 `evidence`）：① `python3 -V` + `uname -m` 探平台；
+② 逐个 `import` 检查——**已经有的不动**；③ 缺的本机 `pip download`（自动读系统代理，
+按远端平台/ABI 选 wheel）；④ 本机太慢（低于 `localRelayFloorKBps`）就回退服务器直连并说明；
+⑤ 上传 wheelhouse → 远端 `pip install --no-index --find-links` → 再 `import` 验证。
+
+返回的 `mode` 说明实际走了哪条路（`already-satisfied` / `local-relay` / `remote-direct`）；
+`ok: false` 时不要重试同一条命令，按 `summary` 里的原因处理（缺 python / 缺 pip / wheel 平台不匹配 /
+磁盘满 / 无权限）。
+
+## 3.2 手工场景：服务器缺依赖 / 装包很慢
 
 服务器上 `pip install` / `npm install` / `apt install` 慢或失败时（国内云主机访问 PyPI 常被限速），
 **不要反复重试服务器直连**，改成三段：

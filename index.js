@@ -111,6 +111,9 @@ export const Config = z.object({
   // 0.5.0：本机下载后端。auto = 有 curl 就用 curl（可走系统代理），否则用 fetch；
   // curl 能直接吃 Windows 系统代理，fetch（undici）默认直连。
   downloadBackend: z.union([z.const('auto'), z.const('curl'), z.const('fetch')]).default('auto').volatile(),
+  // 本机下载依赖用的 Python 解释器（ssh_deps 的 `pip download`）。留空 = 自动挑：
+  // DSH 自带 runtime 的 Python → PATH 里的 python/python3。
+  localPython: z.string().default('').volatile(),
   // 本机下载是否使用系统代理（Windows 系统代理不写进环境变量，只能读注册表）。
   systemProxy: z.boolean().default(true).volatile(),
   // 手动指定代理（优先于系统代理探测）；空 = 自动探测。
@@ -276,6 +279,8 @@ export function apply(ctx, config) {
     defaultHost: String(readOption(config, 'defaultHost', '')),
     maxOutputBytes: Number(readOption(config, 'maxOutputBytes', 65536)),
     connectTimeoutMs: Number(readOption(config, 'connectTimeoutMs', 15000)),
+    // 0.6.0：本机下载依赖用的 Python（留空 = 自动探测，实测 PATH 里的 python.exe 可能只是商店占位符）。
+    localPython: String(readOption(config, 'localPython', '')),
     // 0.5.0：本机下载后端 / 系统代理 / 回退阈值（PyPI 实测：直连 156 KB/s、走系统代理 903 KB/s）。
     downloadBackend: String(readOption(config, 'downloadBackend', 'auto')),
     systemProxy: readOption(config, 'systemProxy', true) !== false,
