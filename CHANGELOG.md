@@ -456,4 +456,36 @@ DNS 解析失败 3 次——都是**连接层**问题，却每次都要模型重
 - 服务器 host key 未做 pinning（`ssh2` 默认接受任意 host key），不防御中间人。
 - 删除服务器不会清理凭据库里对应的密码引用。
 - 后台任务的 `status` 依赖远端任务目录（`<登录 home>/.dsh-ssh/jobs/`）下的文件；机器重启后可能报 `unknown`（日志仍可读）。`stop` 只发 SIGTERM，不跟进 SIGKILL。
-- 降级文件后端不是强安全边界：能读 `secrets.json` 的人也能重新派生密钥。它只防误读与备份泄露。
+- 降级文件后端不是强安全边界：能读 `secrets.json` 的人也能重新派生密钥。它只防误读与备份泄露。## 1.35.0 — 2026-12-02
+
+### 改：三条失败路径给可执行诊断（按真实会话数据）
+
+**实测依据**（会话 `8aa0c69b`「B站录播姬界面重构与转码优化」，473 次 SSH 调用 / 21 次失败 = 4.4%）：
+
+| 失败模式 | 次数 | 当时的表现 |
+|---|---|---|
+| `connection … the SSH handshake timed out` | 8 | 已有的重试/熔断覆盖 |
+| `there is no server named "lldwb-nas-ip"` | 1 | 只给全量清单，模型只能重试或猜 |
+| `the ssh2 dependency is not installed` | 1 | 发生在 **profile 里的部署拷贝**，但提示让人去源码目录装 |
+| 长任务用 `ssh_exec` 死等（300s×2 / 184s / 123s） | 4 | 超时后远端仍在跑，白等 |
+
+**改动**：
+
+1. **把「手动重载 client 半」的过时说法删掉**（上一版已修，这里不重复）——本版聚焦下面三条。
+2. **服务器名打错 → 给最近的名字**：新增 `suggestServerName`（编辑距离，阈值按名字长度自适应），
+   `lldwb-nas-ip` 现在会直接变成 `Did you mean "lldwb-nas"?`，`gpu490` → `gpu4090`；
+   一台都没存时给"先建档"的指引。
+3. **`ssh2` 缺失 → 区分源码目录与部署拷贝**：新增 `explainSsh2Failure`。实测那条错误来自
+   `…/profiles/desktop/plugins/dsh-ssh/node_modules/.pnpm/ssh2@1.17.0/…`——是**部署拷贝**且依赖没跟过来，
+   现在直接说清「用 `install_bundle` 重装成 junction，或在该部署目录 `pnpm install --prod`」。
+4. **同一主机多档案 → 显式提示**：新增 `duplicateHostProfiles`，`ssh_host action="list"` 会对同 `host:port`
+   的多份档案给出警告（现场 `lldwb-nas` 与 `100.72.122.57:32422` 是同一台 NAS，行为不一致时易误判成两台）。
+
+### 验证
+
+- `node --test "test/**/*.test.mjs"` → 252 tests / 252 pass / 0 fail；
+- 新增 `test/diagnostics.test.mjs`（9 条）：编辑距离、近似名字（含大小写与"差太远不猜"）、
+  错误文案、部署拷贝 vs 源码目录、重复档案归组（同 host 不同端口不算）；
+- 真实档案验证：`lldwb-nas-ip` → `lldwb-nas`、`gpu490` → `gpu4090`。
+
+
