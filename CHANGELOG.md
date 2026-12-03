@@ -4,6 +4,40 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/0.0.1/)，版本号遵循 `dsh-plugin-devkit` `conventions.md` §2 的档位编码（补丁 / 功能改造 / 整体变化）。
 
+## 0.1.1 — 2026-12-03
+
+### 修复：SSH 握手期间连接被重置会让整个宿主进程崩溃
+
+**现场**（`crash-2026-12-03T15-35-23-512Z-host.log`）：子代理会话 `c71abd98`（飞牛 NAS 安装验收）对
+`lldwb-nas` 发起 `ssh_exec` 时，对端在 SSH 握手完成前把连接重置。宿主进程以
+`dsh: fatal uncaught exception: Error: Connection lost before handshake` 退出
+（`level: 'protocol'`, `fatal: true`），弹出「应用无法启动或已意外停止」，所有正在跑的会话一起中断。
+
+**根因**：ssh2 在同一条连接上会发**两次**错误。第一次是 socket 级错误（如 `ECONNRESET`），被握手 Promise 的
+`once('error')` 消费并让本次连接失败；socket 随即关闭，ssh2 的 `onDone()` 再发一次
+`Connection lost before handshake`——而连接池的常驻 `error` 监听**还没挂上**（原来只在握手成功后才挂）。
+EventEmitter 对无监听的 `error` 直接抛出 → 未捕获异常 → 宿主退出。这与网络无关，是监听器生命周期问题：
+任何一次「握手失败」都可能触发，只取决于第二次错误何时到达。
+
+**改动**：
+
+- `SshPool.open()` 在 `client.connect()` **之前**就挂常驻 `error` 监听（只负责吞掉第二次及后续传输错误，
+  保证进程不崩；通道级错误仍由各调用自己的监听器上报），连接池的 `close` 清理也提前到 connect 之前。
+- 握手成功返回前检查连接是否已经关闭：服务端在 `ready` 同一 tick 掉线时不再把死连接放进池子
+  （否则下一次调用会拿到 "Client not ready"）。
+- 新增回归测试（`test/connection-lifecycle.test.mjs`）：本地 TCP 服务端 accept 后立刻
+  `resetAndDestroy()`（强制 RST），在**子进程**里跑 `SshPool.acquire()`，断言「连接失败 → acquire 正常
+  reject，且进程不因第二次 error 崩溃」。放在子进程里是因为旧代码会直接杀死测试进程。
+
+### 验证
+
+- `node --test "test/**/*.test.mjs"` → **275 tests / 275 pass / 0 fail**（274 → 275，新增 1 条）。
+- 修复前后对照（同一脚本、同一 127.0.0.1 强制 RST 服务端）：旧代码退出码 1，stderr 与崩溃日志逐行一致
+  （`makeError utils.js:142` / `client.js:753` / `client.js:815`，`level: 'protocol', fatal: true`）；
+  新代码退出码 0，输出 `REJECTED: …` + `NO_UNCAUGHT`。
+- 真实 Loader 沙箱回归：装进 headless 沙箱 → `skill` 加载 `ssh-remote` → `ssh_host action="list"`
+  真实执行并返回（空档案时提示「还没有保存任何服务器」），插件 0.1.1 正常激活。
+
 ## 0.1.0 — 2026-12-03
 
 ### 新增：大文件分片上传（可续传）+ 默认对大文件生效

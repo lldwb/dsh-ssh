@@ -11,6 +11,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,6 +21,40 @@ import { createSshService } from '../lib/service.mjs';
 import { SshPool, withSftp } from '../lib/ssh.mjs';
 import { withConnectionLease } from '../lib/tools.mjs';
 import { tempDir, toolsFor } from './fake-ssh.mjs';
+
+/**
+ * Run one ES-module snippet in a child Node process and collect its output.
+ *
+ * A crash regression has to run out of process: with the old listener layout the
+ * child dies on an uncaught `error` event, which would take the whole `node --test`
+ * run with it instead of failing one assertion.
+ *
+ * @param {string} script - module source to execute.
+ * @returns {Promise<{ code: number | null, signal: string | null, stdout: string, stderr: string }>} the outcome.
+ */
+async function runInChild(script) {
+  return await new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      resolve({ code: null, signal: 'timeout', stdout, stderr });
+    }, 20000);
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stdout, stderr });
+    });
+  });
+}
 
 /**
  * @param {number} ms - milliseconds.
@@ -297,4 +332,42 @@ test('a normal upload is unaffected by the lifecycle guard', async (t) => {
   const value = await byName.get('ssh_upload').execute({ localPath: local, remotePath: '/root/small.bin' });
   assert.equal(value.ok, true);
   assert.equal(value.bytes, 5);
+});
+
+// ── SshPool: a failed handshake must fail the call, not the process ───────────
+
+test('a reset during the SSH handshake rejects the call without crashing the process', async () => {
+  const moduleUrl = new URL('../lib/ssh.mjs', import.meta.url).href;
+  const script = [
+    "import net from 'node:net';",
+    `import { SshPool } from ${JSON.stringify(moduleUrl)};`,
+    'const server = net.createServer((socket) => {',
+    '  // Force an RST before the SSH banner: ssh2 emits the socket error first and',
+    '  // "Connection lost before handshake" again when the socket closes.',
+    '  socket.resetAndDestroy();',
+    '});',
+    "await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));",
+    'const port = server.address().port;',
+    'const pool = new SshPool({ connectTimeoutMs: 3000, idleTimeoutMs: 0 });',
+    'try {',
+    "  await pool.acquire({ name: 'probe', host: '127.0.0.1', port, user: 'probe', auth: 'password', passwordRef: 'pw', updatedAt: '' }, { resolve: async () => 'secret' });",
+    "  console.log('UNEXPECTED_RESOLVE');",
+    '} catch (error) {',
+    "  console.log('REJECTED:' + String(error.message));",
+    '}',
+    '// The second ssh2 error arrives on socket close, after the handshake promise',
+    '// already rejected: give it time to surface before declaring the process calm.',
+    'await new Promise((resolve) => setTimeout(resolve, 700));',
+    "console.log('NO_UNCAUGHT');",
+    'server.close();',
+    'process.exit(0);',
+  ].join('\n');
+  const result = await runInChild(script);
+  assert.equal(
+    result.code,
+    0,
+    `the child crashed instead of surviving the second ssh2 error (code=${String(result.code)}, signal=${String(result.signal)})\n${result.stdout}\n${result.stderr}`,
+  );
+  assert.match(result.stdout, /REJECTED:/, 'the handshake failure must reject the call');
+  assert.match(result.stdout, /NO_UNCAUGHT/, 'the second error must not become an uncaught exception');
 });
