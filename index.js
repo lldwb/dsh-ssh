@@ -56,7 +56,7 @@ import z from '@deepseek-ai/schemastery';
 import { resolveDshHome } from './lib/profiles.mjs';
 import { createSshService } from './lib/service.mjs';
 import { SKILL_DEFINITION, SKILL_NAME } from './lib/skill.mjs';
-import { buildTools } from './lib/tools.mjs';
+import { buildTools, withConnectionLease } from './lib/tools.mjs';
 import { mountRpc } from './lib/rpc.mjs';
 import { desktopControlRegistered, locateDesktopControl } from './lib/desktop-control.mjs';
 import { createRemoteDesktop } from './lib/remote-desktop.mjs';
@@ -92,7 +92,7 @@ export const inject = ['tools'];
  * Bumped whenever the observable behaviour changes, so "did the running process
  * pick up my edit" is answerable from the output alone.
  */
-export const BUILD = '2026-11-27.2';
+export const BUILD = '2026-12-03.1';
 
 /**
  * Volatile fields are editable from the settings page; the rest is load-time
@@ -304,8 +304,9 @@ export function apply(ctx, config) {
   const gate = createToolGate(ctx, definitions.map((definition) => definition.name), readOption(config, 'onDemand', true) !== false);
 
   for (const definition of definitions) {
+    const leased = withConnectionLease(definition, service);
     ctx.effect(
-      () => ctx.tools.register(definition, gate === undefined ? {} : { when: gate }),
+      () => ctx.tools.register(leased, gate === undefined ? {} : { when: gate }),
       `dsh-ssh: tool ${definition.name}`,
     );
   }
@@ -353,8 +354,9 @@ export function apply(ctx, config) {
         available: () => desktopControlRegistered(ctx),
       });
       for (const definition of remoteTools) {
+        const leased = withConnectionLease(definition, service);
         ctx.effect(
-          () => ctx.tools.register(definition, remoteGate === undefined ? {} : { when: remoteGate }),
+          () => ctx.tools.register(leased, remoteGate === undefined ? {} : { when: remoteGate }),
           `dsh-ssh: tool ${definition.name}`,
         );
       }

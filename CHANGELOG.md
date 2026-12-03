@@ -4,6 +4,47 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/0.0.1/)，版本号遵循 `dsh-plugin-devkit` `conventions.md` §2 的档位编码（补丁 / 功能改造 / 整体变化）。
 
+## 0.0.2 — 2026-12-03
+
+### 修：长传输被连接池空闲回收掐断 → 工具调用永久挂起
+
+**现场**（会话 `6ea5019d`，工单 t-1207）：`ssh_upload` 上传 2.39 GB 训练包，前 5 分钟正常
+（6.3 MB/s，已传 83.17%），第 300 秒连接被断开、远端文件冻结；随后 40 多分钟没有任何工具结果，
+父代理 5 条消息只能排队，`interrupt_agent` 返回 "interrupt requested" 也无效，最后靠重启宿主才结束。
+
+**根因是三个缺陷叠加**：
+
+1. 连接池的空闲回收定时器在 `acquire()` 时武装、只在**下一次 acquire** 时重排；一次 6 分钟的
+   传输期间没有新的 acquire，于是第 300 秒定时器把连接关掉（远端文件 mtime 与「acquire + 300 s」
+   只差 0.3 秒）。
+2. ssh2 的 `fastPut` 在**本地主动断开**时不触发回调——`cleanupRequests()` 只在收到远端
+   CHANNEL_EOF 时执行，本地 `client.end()` 不会补 EOF，在途请求的回调全部丢失，
+   `uploadFile` 的 Promise 永不 settle。
+3. `ssh_upload` / `ssh_download` 没有声明 `timeoutMs`，运行时不会兜底超时——一个不 settle 的
+   工具调用会让整个 agent step 永久等待（运行时文档原文：永不完成的下游调用无法产生超时结果）。
+
+**改动**：
+
+- 连接池新增 operation 租约：`beginOperation()` / `endOperation()`。定时器在租约期间只顺延、
+  不回收；最后一个调用结束后重新计时。`service.withOperation()` + `withConnectionLease()`
+  在**注册处**包住每个工具调用（含远程桌面组），一条规则覆盖全部工具。
+- `withSftp()` 增加断链 / 中止保护罩：与 `client` 的 `close` / `error` 以及调用方 `AbortSignal`
+  竞速，连接一断或一取消就 destroy 通道并返回可读错误；工具不可能再永久 pending。
+- `ssh_upload` / `ssh_download` 声明 `timeoutMs: 60 分钟` 并把 `exec.signal` 透传给 `withSftp`；
+  超时/取消会 settle 成错误结果，运行时据此产出 `TOOL_TIMEOUT`。
+- README 更新连接复用口径（空闲回收从「最后一次调用结束」起算、传输期间不回收）与传输的
+  断链/超时边界。
+
+### 验证
+
+- `node --test "test/**/*.test.mjs"` → 266 tests / 266 pass / 0 fail；
+  新增 `test/connection-lifecycle.test.mjs` 14 条：租约顺延、释放后回收、嵌套租约、断链 settle、
+  预中止、传输中中止、监听器不泄漏、工具级断链/中止返回错误、正常上传不受影响。
+- 真实 Loader 沙箱回归：装进 headless 沙箱 → `skill` 加载 `ssh-remote` → 下一步
+  `ssh_host action="list"` 真实执行并返回。
+- 真实服务器往返：对 `vps-150-241-207-60` 上传 1 MiB 随机文件 → 远端 `sha256sum` 一致 →
+  下载回来哈希一致 → 远端清理。
+
 ## 0.0.1 — 2026-12-02
 
 ### 修：版本号收敛（`1.35.0` → `0.0.1`）+ CHANGELOG 标题位置
