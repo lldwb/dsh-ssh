@@ -52,13 +52,11 @@ UTF-8（中文不再乱码），退出码取自原生命令（`cmd /c exit 7` �
 - 路径：`C:\Users\me\a.txt`、`/C:/Users/me/a.txt`、`~`、相对路径（相对 `defaultRemoteDir`，
   未配置则相对登录 home）都可用；UNC（`\\server\share`）不支持。
 - `ssh_host action="test"` 在 Windows 上返回 `platform: "Windows 10.0.xxxxx"` 与运行时长。
-- **单条命令有长度上限（约 1900 字符）**：OpenSSH 默认 cmd shell 的命令行上限 ~8191，包装后
-  更短。长脚本先 `ssh_upload` 传 `.ps1`，再
+- **单条命令有长度上限（约 1900 字符）**：长脚本先 `ssh_upload` 传 `.ps1`，再
   `ssh_exec command="powershell -File C:\path\script.ps1"`。
-- `ssh_job` 在 Windows 上通过 **S4U 计划任务**启动（不需要保存密码、也不要求交互式登录会话，
-  SSH 断开后继续跑），任务结束会自行删除注册；`stop` 结束进程树并删除计划任务，只有真的杀掉
-  进程时才把 `exitCode` 记为 `143`。任务注册成功但启动失败时 `ssh_job start` 会直接报错并带上
-  Task Scheduler 状态，不会返回幻影 job。S4U 任务只能访问本地资源。
+- `ssh_job` 在 Windows 上通过 **S4U 计划任务**启动（不需保存密码、不要求交互式登录，SSH 断开
+  后继续跑），任务结束自行删除注册；`stop` 结束进程树并删任务，只有真杀掉进程时才记 `exitCode`
+  为 `143`。注册成功但启动失败会直接报错并带 Task Scheduler 状态，不返回幻影 job。
 - `ssh_fetch mode="remote-direct"` 在 Windows 上依次尝试 `curl.exe`、`wget.exe`、
   PowerShell `Invoke-WebRequest`。
 - 需要 Windows PowerShell 5.1+（Win10/11 自带）。
@@ -113,16 +111,16 @@ ssh_deps { host: "gpu", packages: "torch", python: "/data/venv/bin/python" }  # 
 ⑤ 上传 wheelhouse → 远端 `pip install --no-index --find-links` → 再 `import` 验证。
 
 返回的 `mode` 说明实际走了哪条路（`already-satisfied` / `local-relay` / `remote-direct`）；
-`ok: false` 时不要重试同一条命令，按 `summary` 里的原因处理（缺 python / 缺 pip / wheel 平台不匹配 /
+`ok: false` 时不要重试同一条命令，按 `summary` 的原因处理（缺 python / pip / wheel 平台不匹配 /
 磁盘满 / 无权限）。
 
 ## 3.2 手工场景：服务器装包很慢
 
-服务器 `pip`/`npm`/`apt` 慢或失败时（国内云主机访问 PyPI 常被限速），**不要反复重试直连**：
+服务器 `pip`/`npm`/`apt` 慢或失败时（国内云主机访问 PyPI 常被限速），**别反复重试直连**：
 本机下载（`ssh_fetch` 对 URL→服务器最省事，本机走系统代理）→ `ssh_upload` 上传（大文件先打包）
 → `ssh_exec` 本地安装（wheel 与目标 ABI 要对上；不知道远端版本就先 `python -V`）。
 
-判据：单包下载 < 300 KB/s，或出现 `Read timed out` / `Connection reset`，就切这套，而不是继续等。
+判据：单包下载 < 300 KB/s，或出现 `Read timed out` / `Connection reset`，就切这套，别继续等。
 
 ## 3.3 让外部程序也能用：`ssh_setup`
 
@@ -144,7 +142,7 @@ ssh_setup { action: "revoke" }                 # 回收
 - **别手工拼这四步**：`known_hosts` 缺条目报 `Host key verification failed`；写 config 带上
   BOM 会让 ssh 报 `Bad configuration option`。本工具全程 UTF-8 无 BOM。
 - 外部工具报 `Permission denied (publickey,password)` 时，先跑 `status` 看是否准备好。
-- 它只准备本机，**不装远端软件**（远端缺 `rsync`/`git-annex` 另行安装）。
+- `ssh_setup` 只管本机准备，**不装远端软件**（缺 `rsync`/`git-annex` 另行安装）。
 
 ## 4. `ssh_job`：后台长任务
 
@@ -189,6 +187,7 @@ ssh_download { host: "gpu", remotePath: "/root/autodl-tmp/out", localPath: "E:/o
 | `too long for a Windows remote` | Windows 单条命令约 1900 字符上限：把脚本上传成 `.ps1`，再用 `powershell -File` 执行 |
 | `host is required` | 没有 `defaultHost` 且不止一台：显式传 `host` |
 | 输出被截断 | 缩窄命令（`head`/`grep`），或调大 `maxOutputBytes`；**不要反复重跑** |
+| `主机键与 known_hosts 记录不符` | 机器换键或中间人：核对两个 `SHA256:` 指纹，确认后 `ssh_setup revoke` + `apply` |
 | `tool returned invalid output` | 插件返回 schema 问题：带上命令与原始输出开 issue |
 
 ## 7. 什么时候**不该**加载本技能

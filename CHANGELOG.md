@@ -4,6 +4,54 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/0.0.1/)，版本号遵循 `dsh-plugin-devkit` `conventions.md` §2 的档位编码（补丁 / 功能改造 / 整体变化）。
 
+## 0.3.0 — 2026-12-06
+
+### 新增：主机键校验（`hostKeyPolicy`，默认 `accept-new`）
+
+**问题**：`ssh2` 在**不传 `hostVerifier` 时完全不校验主机键** —— 服务器出示什么键都接受，中间人
+可以静默接管连接。插件此前一直如此（README 里也只写了「已知限制」）。`ssh_setup`（0.2.0）解决的是
+「让外部工具信任主机键」，插件自己的连接并未跟进。
+
+**现在**：按 `hostKeyPolicy` 校验，与 OpenSSH 三档语义对齐：
+
+| 策略 | 行为 |
+|---|---|
+| `accept-new`（默认） | 未知主机：把主机键写进 `known_hosts` 后放行（TOFU）；**已知主机但键不同：拒绝** |
+| `strict` | 未知主机也拒绝 |
+| `off` | 不校验（旧行为，回退用） |
+
+默认选 `accept-new`：不破坏「第一次连一台新机器」的正常流程，但机器换键（重装系统 / 中间人）
+会失败，错误里给出双方指纹与修复指引：
+
+```text
+dsh-ssh: ⚠️ 主机键与 known_hosts 记录不符：`[172.16.0.2]:32422`
+- 服务器出示：ssh-ed25519 SHA256:FuHuR9bE5NY3nCmw9o0QYyTOc32MpVt3xGLwD8bOnKM
+- known_hosts：ssh-ed25519 SHA256:KnwLAWA2w3ZKWd1hiwaNECN8vu/4k/COyfjeAp7GsHs
+这可能意味着（a）机器重装/换了主机键，或（b）有人在进行中间人攻击。
+确认无误后：删掉 known_hosts 里 `[172.16.0.2]:32422` 的相关行（或用
+`ssh_setup { action: "revoke", keepKnownHosts: false }` 再 `apply`），然后重连。
+```
+
+实现要点：
+
+- `known_hosts` 与 OpenSSH **共用** `~/.ssh/known_hosts`（`knownHostsFile` 可改），所以
+  `ssh_setup` 写进去的条目对插件同样生效，插件在 `accept-new` 下新学的键也能被本机
+  `ssh`/`git`/`rsync` 直接用；
+- 支持 OpenSSH 的**哈希主机名**写法（`|1|salt|hmac`，`HashKnownHosts yes`）；
+- 指纹 `SHA256:…` 与 `ssh-keygen -lf` 的输出**逐字一致**（已交叉校验）；
+- 新增 `lib/hostkeys.mjs` 作为唯一实现，`lib/setup.mjs` 重导出（消除两处重复的 known_hosts 逻辑）。
+
+### 验证
+
+- 离线：**299 例全通过**（新增 `test/hostkeys.test.mjs` 11 例：三种 known_hosts 写法、哈希匹配、
+  策略分流、拒绝信息含双方指纹、换键时追加不删旧行、指纹与 `ssh-keygen -lf` 对齐）。
+- 真机（172.16.0.2:32422，用已授权的私钥认证、临时 `known_hosts` 文件，不动用户的 `~/.ssh`）**5/5**：
+  1. `accept-new` + 正确记录 → 连接成功；
+  2. `accept-new` + 主机键被换 → **拒绝**且信息含「不符 / 指纹 / 中间人」；
+  3. `accept-new` + 未知主机 → 放行并**写入** `known_hosts`（TOFU）；
+  4. `strict` + 未知主机 → 拒绝并提示未受信任；
+  5. `off` + 主机键被换 → 放行（确认可回退到旧行为）。
+
 ## 0.2.0 — 2026-12-06
 
 ### 新增：`ssh_setup` —— 让外部工具（git / rsync / git-annex / scp）能用这台服务器

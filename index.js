@@ -92,7 +92,7 @@ export const inject = ['tools'];
  * Bumped whenever the observable behaviour changes, so "did the running process
  * pick up my edit" is answerable from the output alone.
  */
-export const BUILD = '2026-12-06.1';
+export const BUILD = '2026-12-06.2';
 
 /**
  * Volatile fields are editable from the settings page; the rest is load-time
@@ -104,6 +104,15 @@ export const Config = z.object({
   defaultHost: z.string().default('').volatile(),
   maxOutputBytes: z.number().step(1).min(1024).max(1048576).default(65536).volatile(),
   connectTimeoutMs: z.number().step(1000).min(1000).max(120000).default(15000).volatile(),
+  // 主机键校验策略（0.3.0）。ssh2 默认**不校验**主机键，中间人可以静默接管连接；
+  // 这里给出与 OpenSSH 对齐的三档：
+  //   off        → 不校验（旧行为，仅在明确要求时用）
+  //   accept-new → 未知主机首次连接时写进 known_hosts 后放行（TOFU）；已知主机键不同则拒绝
+  //   strict     → 未知主机也拒绝
+  // 默认 accept-new：不破坏「第一次连新机器」，但机器换键（重装/中间人）会失败并给出修复指引。
+  hostKeyPolicy: z.union([z.const('off'), z.const('accept-new'), z.const('strict')]).default('accept-new').volatile(),
+  // known_hosts 路径；留空 = `~/.ssh/known_hosts`（与 OpenSSH 共用，ssh_setup 写的条目对插件同样生效）。
+  knownHostsFile: z.string().default('').volatile(),
   // 连接级失败（握手超时 / 通道打不开 / DNS 失败）的自动重试次数。命令本身非零退出不重试。
   retries: z.number().step(1).min(0).max(3).default(1).volatile(),
   // 每次重试前的退避（毫秒）。
@@ -279,6 +288,8 @@ export function apply(ctx, config) {
     defaultHost: String(readOption(config, 'defaultHost', '')),
     maxOutputBytes: Number(readOption(config, 'maxOutputBytes', 65536)),
     connectTimeoutMs: Number(readOption(config, 'connectTimeoutMs', 15000)),
+    hostKeyPolicy: String(readOption(config, 'hostKeyPolicy', 'accept-new')),
+    knownHostsFile: String(readOption(config, 'knownHostsFile', '')),
     // 0.6.0：本机下载依赖用的 Python（留空 = 自动探测，实测 PATH 里的 python.exe 可能只是商店占位符）。
     localPython: String(readOption(config, 'localPython', '')),
     // 0.5.0：本机下载后端 / 系统代理 / 回退阈值（PyPI 实测：直连 156 KB/s、走系统代理 903 KB/s）。

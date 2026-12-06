@@ -383,13 +383,15 @@ ssh_download host="gpu" remotePath="runs/best.pt" localPath="D:\\runs\\best.pt"
 | `defaultHost` | `""` | — | 工具没传 `host` 时默认用哪台服务器；空串表示必须显式指定 | 下一次工具调用 |
 | `maxOutputBytes` | `65536` | 1024–1048576 | `ssh_exec` 的单流输出上限，也是 `ssh_job log` 的默认 `maxBytes` | 下一次工具调用 |
 | `connectTimeoutMs` | `15000` | 1000–120000 | 建立 SSH 连接的超时 | 下一次连接（每次连接前从配置同步到连接池） |
+| `hostKeyPolicy` | `accept-new` | off / accept-new / strict | 主机键校验策略：`accept-new` = 未知主机写进 `known_hosts` 后放行、已知主机换键则拒绝；`strict` = 未知主机也拒绝；`off` = 不校验 | 下一次连接 |
+| `knownHostsFile` | `""` | — | `known_hosts` 路径；留空 = `~/.ssh/known_hosts`（与 OpenSSH 共用） | 下一次连接 |
 | `downloadBackend` | `auto` | auto/curl/fetch | 本机下载用什么：`auto` = 有 curl 用 curl（可走系统代理），否则 fetch；`fetch` 强制内置下载器 | 下一次本机下载 |
 | `localPython` | `''` | — | `ssh_deps` 在本机 `pip download` 用的 Python；留空自动挑（DSH 自带 runtime Python → PATH） | 下一次 `ssh_deps` |
 | `systemProxy` | `true` | — | 本机下载是否使用系统代理（Windows 系统代理在注册表里，插件会读取 `ProxyEnable`/`ProxyServer`） | 下一次本机下载 |
 | `proxyUrl` | `''` | — | 手动指定代理（优先于系统代理探测），例如 `http://127.0.0.1:7890` | 下一次本机下载 |
 | `localRelayFloorKBps` | `256` | 0–1000000 | `ssh_fetch` 本地中转时，本机下载低于该速度（KB/s）且文件 ≥512KB 就自动回退服务器直连；`0` = 永不回退 | 下一次 `ssh_fetch` |
 | `preferLocalRelay` | `true` | — | `ssh_fetch` 不传 `mode` 时的默认模式：`true` = 本机下载后上传（`local-relay`），`false` = 服务器直接下载（`remote-direct`） | 下一次 `ssh_fetch` 调用 |
-| `onDemand` | `true` | — | 六个 `ssh_*` 工具是否按需加载：`true` = 加载 `ssh-remote` skill 后才出现，`false` = 常驻 | **下一次插件加载**（禁用再启用 / 重启），不是下一次工具调用 |
+| `onDemand` | `true` | — | 八个 `ssh_*` 工具是否按需加载：`true` = 加载 `ssh-remote` skill 后才出现，`false` = 常驻 | **下一次插件加载**（禁用再启用 / 重启），不是下一次工具调用 |
 | `remoteDesktop` | `true` | — | 是否注册远程桌面组件（两个 `ssh_desktop_*` 工具 + `ssh-remote-desktop` skill）。`false` 时整组不注册 | **下一次插件加载** |
 | `remoteDesktopControlDir` | `""` | — | 显式指定 `dsh-desktop-control` 包目录；空串 = 从运行中的 profile / `process.argv` / 扫描 `profiles/*` 自动定位 | **下一次插件加载** |
 | `remoteDesktopTimeoutMs` | `60000` | 5000–300000 | 单次远程桌面操作的超时（含远端代理启动；`sequence` 含 `wait` 时注意放大） | 下一次调用 |
@@ -492,7 +494,17 @@ ssh_download host="gpu" remotePath="runs/best.pt" localPath="D:\\runs\\best.pt"
 - **密码进会话记录的场景**：`ssh_host action="add"` / `"update"` / `"password"` 的 `password` 参数，以及 `add` / `update` 的 `passphrase` 参数。工具调用参数会被写进会话记录，可能被模型与日志看到——敏感密码请用设置页输入。
 - **密码不进服务器档案、不进工具返回、不进日志**：`servers.json` 只有凭据引用，工具返回里只有「密码是否已配置」这个布尔值。
 - **推荐用私钥认证**：`auth="key"` + `privateKeyPath` 指向本地私钥；私钥文件只被本地读取，不会上传到服务器。有口令的私钥可以把口令存进凭据库（设置页或 `passphrase` 参数）。
-- **host key 未做 pinning（已知限制）**：插件没有实现 known_hosts 校验，`ssh2` 默认接受任意 host key。也就是说，连接过程**不防御中间人**。在不可信网络上请自行用 VPN / 跳板机 / 网络层保护，或改用你能校验目标身份的方式。
+- **host key 校验：默认 `accept-new`（TOFU）**：插件现在会校验服务器主机键，与 OpenSSH 的
+  三档语义对齐（配置项 `hostKeyPolicy`）：
+  - `accept-new`（默认）：未知主机首次连接时把主机键写进 `known_hosts` 后放行；**已知主机但键不同
+    则拒绝**，并在错误里给出「服务器出示的指纹 / 记录里的指纹」与修复指引；
+  - `strict`：未知主机也拒绝（写死的服务器清单场景）；
+  - `off`：不校验（旧行为，回退用）。
+
+  `known_hosts` 与 OpenSSH **共用** `~/.ssh/known_hosts`（可用 `knownHostsFile` 改路径），所以
+  `ssh_setup` 写进去的条目对插件自己同样生效，插件在 `accept-new` 下新学的键也能被本机
+  `ssh` / `git` / `rsync` 直接用。支持 OpenSSH 的哈希主机名写法（`HashKnownHosts yes`）。
+- **指纹可与 `ssh-keygen -lf` 对照**：拒绝信息里的 `SHA256:…` 与 `ssh-keygen -lf` 的输出逐字一致。
 - **降级文件后端不是强安全边界**（见上一节）：需要强隔离时用凭据服务 + 密钥认证。
 - **权限建议**：给训练机用独立账号或独立密码，按需开机；用完可以 `ssh_host action="remove"` 删掉档案（密码引用如需清理，可在凭据库里手动删除）。
 - **远程桌面组件操作的是真实用户的桌面**：它不受 `dsh-desktop-control` 本地白/黑名单与急停文件约束（那些检查在运行 dsh 的机器上）。远端会留下代理脚本与一个交互式计划任务（不自动运行），详见「远程 Windows 桌面」。
