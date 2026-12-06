@@ -2,7 +2,7 @@
 
 用 `ssh_*` 工具在一台**已保存的** SSH 服务器上执行命令、传文件、跑后台长任务。
 
-> **工具是按需的，加载本技能后从下一步出现。** 六个 `ssh_*` 工具平时不在模型工具表里
+> **工具是按需的，加载本技能后从下一步出现。** 八个 `ssh_*` 工具平时不在模型工具表里
 > （每请求省下约两万字符的 schema）。你加载本技能后，它们从**下一个模型步**开始可见：
 > - 如果这一步还调不到 `ssh_host` / `ssh_exec`，不要当成"没有这个能力"，下一步再调；
 > - resume / fork 之后的会话若工具又不见了，重新加载一次本技能即可；
@@ -36,6 +36,7 @@ ssh_host { action: "test", name: "gpu" }                      # 连一下，返�
 | 把 URL 上的文件弄到服务器 | `ssh_fetch` |
 | 会跑很久的任务（训练/编译/大下载） | `ssh_job` |
 | 需要装 Python 依赖（缺 wheel 就慢到装不上） | `ssh_deps` |
+| 要让 **git / rsync / git-annex / scp** 也能连这台机 | `ssh_setup` |
 
 **判据只有一条：这条命令会不会跑超过几十秒？** 会 → `ssh_job`；不会 → `ssh_exec`。
 `ssh_exec` 会**等命令结束**并把输出带回来（`timeoutSec` 默认 120），拿它跑训练只会被超时掐断，
@@ -115,19 +116,35 @@ ssh_deps { host: "gpu", packages: "torch", python: "/data/venv/bin/python" }  # 
 `ok: false` 时不要重试同一条命令，按 `summary` 里的原因处理（缺 python / 缺 pip / wheel 平台不匹配 /
 磁盘满 / 无权限）。
 
-## 3.2 手工场景：服务器缺依赖 / 装包很慢
+## 3.2 手工场景：服务器装包很慢
 
-服务器上 `pip install` / `npm install` / `apt install` 慢或失败时（国内云主机访问 PyPI 常被限速），
-**不要反复重试服务器直连**，改成三段：
+服务器 `pip`/`npm`/`apt` 慢或失败时（国内云主机访问 PyPI 常被限速），**不要反复重试直连**：
+本机下载（`ssh_fetch` 对 URL→服务器最省事，本机走系统代理）→ `ssh_upload` 上传（大文件先打包）
+→ `ssh_exec` 本地安装（wheel 与目标 ABI 要对上；不知道远端版本就先 `python -V`）。
 
-1. **本机下载 wheel/安装包**（本机有系统代理，通常快得多）：
-   `ssh_fetch` 对 **URL → 服务器** 是最省事的；只是要下载到本机时用本机 curl/PowerShell（走系统代理）。
-2. **上传**：`ssh_upload`（大文件先打包，SFTP 传单文件快过传很多小文件）。
-3. **本地安装**：`ssh_exec` 执行 `pip install /path/pkg.whl`（wheel 与目标 Python ABI 要对上，
-   `cp311` 只能装到 3.11；不知道远端版本就先 `python -V`）。
+判据：单包下载 < 300 KB/s，或出现 `Read timed out` / `Connection reset`，就切这套，而不是继续等。
 
-判据：服务器直连 `pip` 的单包下载速度 < 300 KB/s，或者出现 `Read timed out` / `Connection reset`，
-就切这套流程，而不是继续等。
+## 3.3 让外部程序也能用：`ssh_setup`
+
+`ssh_*` 工具用插件自己的客户端 + 凭据库，**不需要**本机 OpenSSH；但 `git`、`rsync`、
+`git-annex`、`scp` 只认本机 OpenSSH 的密钥与配置。要跑 `git push ssh://…` 或
+`git annex copy --to <rsync remote>` 前先：
+
+```text
+ssh_setup { action: "status" }                 # 先看缺什么
+ssh_setup { action: "apply" }                  # 一次补齐（幂等）
+ssh_setup { action: "apply", alias: "nas" }    # 指定 ssh 别名（默认=服务器名）
+ssh_setup { action: "revoke" }                 # 回收
+```
+
+`apply` = 生成本地密钥 → 追加到远端 `authorized_keys` → 写 `known_hosts` → 写
+`~/.ssh/config` 别名 → 档案切密钥认证 → 用新密钥重连验证（`verified: true` 才算成功）。
+之后外部程序直接用别名：`ssh nas`、`git clone ssh://nas/<路径>`。
+
+- **别手工拼这四步**：`known_hosts` 缺条目报 `Host key verification failed`；写 config 带上
+  BOM 会让 ssh 报 `Bad configuration option`。本工具全程 UTF-8 无 BOM。
+- 外部工具报 `Permission denied (publickey,password)` 时，先跑 `status` 看是否准备好。
+- 它只准备本机，**不装远端软件**（远端缺 `rsync`/`git-annex` 另行安装）。
 
 ## 4. `ssh_job`：后台长任务
 
@@ -158,12 +175,9 @@ ssh_upload   { host: "gpu", localPath: "E:/data/train", remotePath: "/root/autod
 ssh_download { host: "gpu", remotePath: "/root/autodl-tmp/out", localPath: "E:/out" }
 ```
 
-- 目录递归传输，结构原样重建；`remotePath` 就是目标目录**本身**（本地目录的内容放进去，
-  不会再套一层同名目录）；缺失的远端/本地目录自动创建。
-- `remotePath` 的相对路径以档案的 `defaultRemoteDir` 为基准（未配置时落到登录 home）；
-  `ssh_exec` 的 `cwd` 则按登录 home 解析——两者的基准不同，别混。
-- 大量小文件先打包再传（`tar czf` + `ssh_download`），SFTP 逐文件很慢。
-- 符号链接会跳过。
+- 目录递归传输，结构原样重建；`remotePath` 就是目标目录**本身**；缺失目录自动创建。
+- `remotePath` 相对路径以 `defaultRemoteDir` 为基准；`ssh_exec` 的 `cwd` 按登录 home 解析。
+- 大量小文件先打包再传（`tar czf`），SFTP 逐文件很慢；符号链接会跳过。
 
 ## 6. 出错先看什么
 
@@ -181,4 +195,4 @@ ssh_download { host: "gpu", remotePath: "/root/autodl-tmp/out", localPath: "E:/o
 
 只读本地文件、跑本机命令、改本机代码时**不要**加载——那用普通文件与 shell 工具。
 本技能只在"目标机器是另一台服务器、要走 SSH"时才需要。已经确认不是远程操作却加载了它，
-等于白白多一段说明书，还让六个用不上的工具进工具表。
+等于白白多一段说明书，还让八个用不上的工具进工具表。

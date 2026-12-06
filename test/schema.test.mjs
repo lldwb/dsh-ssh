@@ -36,7 +36,7 @@ test('every tool is well formed: name, description, parameters, output.schema, e
   const { tools } = toolsFor();
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ['ssh_host', 'ssh_exec', 'ssh_upload', 'ssh_download', 'ssh_fetch', 'ssh_job', 'ssh_deps'],
+    ['ssh_host', 'ssh_exec', 'ssh_upload', 'ssh_download', 'ssh_fetch', 'ssh_job', 'ssh_deps', 'ssh_setup'],
   );
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string');
@@ -94,6 +94,7 @@ test('output schemas declare every field the execute paths return', () => {
   const source = [
     fs.readFileSync(new URL('../lib/tools.mjs', import.meta.url), 'utf8'),
     fs.readFileSync(new URL('../lib/tools-deps.mjs', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../lib/tools-setup.mjs', import.meta.url), 'utf8'),
   ].join('\n');
   const { tools } = toolsFor();
   for (const tool of tools) {
@@ -110,6 +111,11 @@ test('output schemas declare every field the execute paths return', () => {
       ssh_fetch: ['ok', 'host', 'target', 'url', 'remotePath', 'mode', 'bytes', 'durationMs', 'summary'],
       ssh_job: ['ok', 'action', 'host', 'target', 'summary', 'job', 'status', 'log', 'jobs'],
       ssh_deps: ['ok', 'action', 'host', 'target', 'mode', 'python', 'arch', 'packages', 'present', 'missing', 'installed', 'bytes', 'durationMs', 'evidence', 'summary'],
+      ssh_setup: [
+        'ok', 'action', 'server', 'summary', 'alias', 'keyPath', 'publicKey', 'fingerprint',
+        'keyExists', 'keyAuthorized', 'hostKeyTrusted', 'aliasConfigured', 'verified',
+        'knownHostsPath', 'configPath', 'authorizedKeysPath', 'keys', 'warnings',
+      ],
     }[tool.name];
     for (const field of expected) assert.ok(declared.has(field), `${tool.name}: output field "${field}" is not declared`);
     assert.ok(source.includes(tool.name));

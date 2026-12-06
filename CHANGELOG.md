@@ -4,6 +4,51 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/0.0.1/)，版本号遵循 `dsh-plugin-devkit` `conventions.md` §2 的档位编码（补丁 / 功能改造 / 整体变化）。
 
+## 0.2.0 — 2026-12-06
+
+### 新增：`ssh_setup` —— 让外部工具（git / rsync / git-annex / scp）能用这台服务器
+
+**问题**：插件自己的 `ssh_*` 工具用 ssh2 + 凭据库，不需要本机 OpenSSH；但 `git`、`rsync`、
+`git-annex`、`scp` 只认本机 OpenSSH 的密钥与配置，读不到插件凭据库。于是每次要让这些工具
+走 SSH，都得手工四步：生成密钥 → 追加到远端 `authorized_keys` → 把主机键写进
+`known_hosts`（否则 `Host key verification failed`）→ 写 `~/.ssh/config` 别名。
+
+**手工做还踩了坑**（本次真实发生）：用 PowerShell `Set-Content -Encoding utf8` 写
+`~/.ssh/config` 会写入 BOM，ssh 随即报
+`Bad configuration option: \357\273\277host` —— 整个 ssh 配置不可用。
+
+**现在**：`ssh_setup` 一次调用完成，且全程幂等。
+
+| action | 作用 |
+|---|---|
+| `status` | 只读报告：本地密钥 / 远端授权 / known_hosts / ssh config 别名 / 档案认证方式 |
+| `apply` | 生成 ed25519 密钥 → 幂等授权到远端（修正 700/600）→ 抓主机键写 known_hosts → 写 config `Host` 块 → 档案切 `auth: key` → **用新密钥重连验证** |
+| `revoke` | 删远端公钥行、删 config 块、删 known_hosts 行；可选切回密码认证 |
+| `list` | 列远端 `authorized_keys`（类型 / 注释 / `SHA256:` 指纹） |
+
+实现要点：
+
+- 密钥用 `ssh2.utils.generateKeyPairSync` 生成（OpenSSH 格式），**不依赖外部 `ssh-keygen`**；
+- `~/.ssh/config` 与 `known_hosts` 一律 **UTF-8 无 BOM** 写入；
+- 只替换目标别名的 `Host` 块，其它主机配置原样保留；
+- 三个文本文件（config / known_hosts / authorized_keys）的增删都是**纯函数**（`lib/setup.mjs`），
+  有 13 条离线单测钉住格式与幂等性。
+
+### 关联改动
+
+- `lib/ssh.mjs`：`SshPool.acquire/open` 新增可选 `hooks.onHostKey`（透传 ssh2 的
+  `hostVerifier`），用于抓取服务器主机键；传了该钩子时**绕过连接缓存**（缓存命中就没有握手，
+  也就没有主机键可抓）。
+- `lib/service.mjs`：`clientFor(profile, hooks)` 透传钩子。
+
+### 验证
+
+- 离线：`node --test` **288 例全通过**（新增 `test/setup.test.mjs` 13 例：指纹/算法解析、
+  authorized_keys 按 base64 判重、known_hosts `[host]:port` 写法与换键行为、config 块
+  upsert 只动目标块、密钥生成与格式）。
+- 真机：用本工具产出的密钥 + `known_hosts` + `config`，让**外部 `git`** 直接
+  `git push ssh://<别名>/…` 到 172.16.0.2（端口 32422）**成功**；随后清理了远端公钥与测试仓库。
+
 ## 0.1.1 — 2026-12-03
 
 ### 修复：SSH 握手期间连接被重置会让整个宿主进程崩溃

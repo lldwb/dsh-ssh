@@ -120,11 +120,11 @@ npm install
 
 ## 按需加载：工具什么时候出现
 
-六个 `ssh_*` 工具**平时不在模型工具表里**。模型加载插件自带的 `ssh-remote` skill 后，工具从**下一个模型步**才出现。
+八个 `ssh_*` 工具**平时不在模型工具表里**。模型加载插件自带的 `ssh-remote` skill 后，工具从**下一个模型步**才出现。
 
-- **为什么**：六个工具的 schema 加起来约 **两万字符**，每次请求都带；而「连另一台机器」是情境型能力，多数回合根本用不到。DSH 没有插件级的常驻/按需开关，官方支持的做法就是工具级 skill 门控（`tools.register(def, { when })`，官方 `dsh-tool-office` 同款）。
+- **为什么**：八个工具的 schema 加起来约 **两万字符**，每次请求都带；而「连另一台机器」是情境型能力，多数回合根本用不到。DSH 没有插件级的常驻/按需开关，官方支持的做法就是工具级 skill 门控（`tools.register(def, { when })`，官方 `dsh-tool-office` 同款）。
 - **怎么触发**：模型用 `skill` 工具加载 `ssh-remote`，或用户在输入框 `/ssh-remote`。另外 resume / fork 之后，请求头里已经声明过本插件工具（说明上一段对话正在用它）也算已激活。
-- **自带技能**：`lib/skill.mjs` + `lib/skill-content.md` 通过 `ctx.skills.register()` 注册，内容是一份使用说明书——`ssh_host` 先建档（密码进凭据库、不要在会话里贴）→ `ssh_exec` 跑单命令 / `ssh_upload` · `ssh_download` 传文件 / `ssh_job` 跑长任务，以及 `ssh_fetch` 的 `local-relay` 与 `remote-direct` 该选哪个、什么时候**不该**用本工具集。
+- **自带技能**：`lib/skill.mjs` + `lib/skill-content.md` 通过 `ctx.skills.register()` 注册，内容是一份使用说明书——`ssh_host` 先建档（密码进凭据库、不要在会话里贴）→ `ssh_exec` 跑单命令 / `ssh_upload` · `ssh_download` 传文件 / `ssh_job` 跑长任务，以及 `ssh_fetch` 的 `local-relay` 与 `remote-direct` 该选哪个、什么时候**不该**用本工具集；要让 `git` / `rsync` / `git-annex` 这类外部程序也能走 SSH，先用 `ssh_setup action="apply"`。
 - **想恢复常驻**：把该行 config 的 `onDemand` 设成 `false`：
 
   ```yaml
@@ -139,7 +139,7 @@ npm install
   ```
 
   然后在「设置 → 插件」里把本插件**禁用再启用**（或重启 dsh）——门控在**插件加载时**决定注册方式，它不是 volatile，改值不会在下一次工具调用就生效。
-- **fail-open 边界**：该模式里 agent 看不到 `skill` 工具时（`minimal` 等）**不门控**，六个工具保持常驻（判据是 `ctx.tools.get('skill', agent)`，不是宿主平面的 `ctx.get('skills')`——后者在 web 组合里看不到 preset 内注册的 skill 服务）。
+- **fail-open 边界**：该模式里 agent 看不到 `skill` 工具时（`minimal` 等）**不门控**，八个工具保持常驻（判据是 `ctx.tools.get('skill', agent)`，不是宿主平面的 `ctx.get('skills')`——后者在 web 组合里看不到 preset 内注册的 skill 服务）。
 - **已知边界**：工具出现在「下一个模型步」而不是「同一步」，所以加载完技能的那一步很可能还调不到 `ssh_*`；技能正文里已经写明这一点，不要把它当成能力缺失。PTC 模式下请求头只记 `run_code`，恢复/分叉后需要在会话里重新加载一次技能。
 - **远程桌面的两个工具是第二组**：它们由 `ssh-remote-desktop` 门控（加载 `ssh-remote` **不会**顺带放出它们），并且在 `dsh-desktop-control` 被禁用时对下一步立即隐藏（门控在每一步重新问一次工具注册表）。组件未安装 `dsh-desktop-control` 时整组不注册，插件其余部分照常工作。
 
@@ -287,6 +287,46 @@ ssh_fetch host="gpu" url="https://example.com/models/weights.pt" remotePath="wei
 任务目录在远端 `<登录 home>/.dsh-ssh/jobs/<jobId>/`（绝对路径，例如 root 用户是 `/root/.dsh-ssh/jobs/<jobId>/`，Windows 是 `C:\Users\<user>\.dsh-ssh\jobs\<jobId>\`），里面有 `run.sh` / `job.ps1`、`job.pid`、`job.exit`、`job.log`。状态完全靠这些文件判定，所以机器上的其他进程与它无关，也不用 `pgrep`。jobId 形如 `train-20261021153000-ab12cd`（`label` 小写后 + 时间戳 + 随机串）。
 
 **Windows 上的后台任务**：脚本通过**计划任务**启动（`Start-Process` 的子进程会随 SSH 会话被系统杀掉，计划任务不会），所以 SSH 断开后任务继续跑。注册时使用 **S4U 主体**（`-LogonType S4U`，不需要保存密码，也不要求该用户当前有交互式登录会话——这正是无头 SSH 主机的常态）。任务脚本写完退出码后会**自行删除计划任务注册**（运行中的任务实例不受影响），所以不会被轮询的已完成任务也不会留下任务注册；`stop` 会结束进程树、把 `job.exit` 记为 `143`（仅在确实杀掉进程时；任务本来就已结束则不会伪报 143）并删除计划任务，`status` / `list` 还会兜底清扫崩溃任务的注册。若任务注册成功但脚本没回 PID（例如计划任务起不来），`ssh_job start` 会直接报错并带上 Task Scheduler 的 state / LastTaskResult，而不是返回一个永远 `unknown` 的幻影 job。
+
+### `ssh_setup` — 让外部工具（git / rsync / git-annex）能用这台服务器
+
+本插件的 `ssh_*` 工具用自带的 SSH 客户端 + 凭据库里的密码，**不需要**本机 OpenSSH。但
+`git`、`rsync`、`git-annex`、`scp` 这些程序只认本机 OpenSSH 的密钥与配置，它们读不到插件
+凭据库。`ssh_setup` 就是把这条鸿沟一次填平：
+
+| action | 作用 |
+|---|---|
+| `status` | 只读：本地密钥在不在、远端是否已授权、`~/.ssh/known_hosts` 有没有这台机、`~/.ssh/config` 有没有别名 |
+| `apply` | 一次做完五步：生成 `~/.ssh/dsh_<服务器>_ed25519` → 幂等追加到远端 `~/.ssh/authorized_keys`（顺带修正 700/600 权限）→ 抓服务器主机键写进 `~/.ssh/known_hosts` → 写 `~/.ssh/config` 的 `Host <别名>` 块 → 把档案切到密钥认证，**并用新密钥重连验证** |
+| `revoke` | 反向清理：删远端该公钥行、删 config 块、删 known_hosts 行（`keepKnownHosts: true` 可保留）；`revertProfile: true` 把档案切回密码 |
+| `list` | 列远端 `authorized_keys`（类型 / 注释 / `SHA256:` 指纹） |
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `action` | `status` \| `apply` \| `revoke` \| `list` | 否 | `status` | 要做什么 |
+| `server` | string | 否 | — | 服务器名（规则同其它工具） |
+| `alias` | string | 否 | 服务器名 | 写进 `~/.ssh/config` 的别名，也是 git URL 里的主机名 |
+| `keyPath` | string | 否 | `~/.ssh/dsh_<server>_ed25519` | 本地私钥路径 |
+| `overwrite` | boolean | 否 | `false` | `apply` 时重新生成密钥（覆盖旧的） |
+| `keepKnownHosts` | boolean | 否 | `false` | `revoke` 时保留 known_hosts 条目 |
+| `revertProfile` | boolean | 否 | `false` | `revoke` 时把档案切回密码认证 |
+
+`apply` 之后，外部程序可以直接用别名：
+
+```text
+ssh nas
+git clone ssh://nas/vol1/repos/project.git
+rsync -av ./data/ nas:/vol1/data/          # 需本机装 rsync
+git annex initremote nas type=rsync rsyncurl=ssh://nas/vol1/annex encryption=none
+```
+
+几点说明：
+
+- 密钥用 `ssh2` 自带的生成器，**不依赖外部 `ssh-keygen`**；私钥以 `0600` 落盘、公钥 `0644`。
+- `~/.ssh/config` 与 `known_hosts` 一律以 **UTF-8 无 BOM** 写入（带 BOM 会让 ssh 报
+  `Bad configuration option`）。
+- 幂等：重复 `apply` 不会重复写密钥、不会重复追加 `authorized_keys`、不会重复写 config 块。
+- 只改目标别名的 `Host` 块，其它主机配置原样保留。
 
 ### 输出、截断与失败
 
