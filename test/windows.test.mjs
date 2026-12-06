@@ -20,6 +20,8 @@ import {
 } from '../lib/ssh.mjs';
 import {
   MAX_WINDOWS_WIRE_LENGTH,
+  WINDOWS_JOB_PRIORITY_CLASS,
+  WINDOWS_TASK_PRIORITY,
   assertWindowsWireFits,
   buildPowerShellScript,
   buildWindowsJobScript,
@@ -371,6 +373,11 @@ test('buildWindowsJobScript writes pid first, logs through a UTF-8 writer, and r
   assert.ok(script.includes("Set-Location -LiteralPath 'C:\\work' -ErrorAction Stop"));
   assert.ok(script.includes('$dshLog.Dispose()'));
   assert.ok(script.includes('job.exit'));
+  // Priority: Task Scheduler's default (7 = BELOW_NORMAL) starves the job on a
+  // busy host — measured 35× slower YOLO import and an apparent hang on exit, so
+  // the job raises itself to NORMAL before launching the child (which inherits).
+  assert.ok(script.includes(`(Get-Process -Id $PID).PriorityClass = '${WINDOWS_JOB_PRIORITY_CLASS}'`), 'the job must raise itself out of Task Scheduler\'s below-normal default');
+  assert.ok(script.indexOf('PriorityClass') < script.indexOf('-EncodedCommand'), 'the priority must be raised before the child is launched');
   assert.ok(script.includes("Unregister-ScheduledTask -TaskName 'dsh-ssh-job-1'"), 'the job must delete its own task registration');
   assert.ok(script.indexOf("WriteAllText('C:\\dir\\job.exit'") < script.indexOf('Unregister-ScheduledTask'), 'cleanup must run after the exit code is recorded');
   assert.ok(script.includes('exit 0'));
@@ -416,6 +423,11 @@ test('the scheduled-task scripts carry the task name and full script path', () =
   // session, which is the normal shape of an SSH server.
   assert.ok(register.includes('New-ScheduledTaskPrincipal'));
   assert.ok(register.includes('-LogonType S4U'));
+  // Priority 4 = NORMAL_PRIORITY_CLASS. The default 7 is BELOW_NORMAL: measured
+  // on a host with Normal-priority CPU hogs, a below-normal job got ~0.8 % of a
+  // CPU and `import torch` never finished, while the same command under
+  // `ssh_exec` (a Normal login shell) took 1.9 s.
+  assert.ok(register.includes(`-Priority ${WINDOWS_TASK_PRIORITY}`), 'the task must be registered at normal priority, not the below-normal default');
   assert.ok(register.includes('[System.Security.Principal.WindowsIdentity]::GetCurrent().Name'));
   assert.ok(windowsTaskRemoveScript('dsh-ssh-job-1').includes("Unregister-ScheduledTask -TaskName 'dsh-ssh-job-1'"));
   assert.ok(windowsTaskStateScript('dsh-ssh-job-1').includes('Get-ScheduledTaskInfo'));

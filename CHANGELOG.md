@@ -4,6 +4,48 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/0.0.1/)，版本号遵循 `dsh-plugin-devkit` `conventions.md` §2 的档位编码（补丁 / 功能改造 / 整体变化）。
 
+## 0.7.1 — 2026-12-07
+
+### 修复：Windows `ssh_job` 被计划任务的 BelowNormal 默认优先级「饿死」
+
+**现象**（会话 `session-3ddd97d9`，远程 `lldwb-pc-low`）：同样的探针脚本，`ssh_exec`（登录会话，
+Normal）里 `import torch` 1.9 s、`from ultralytics import YOLO` 1.26 s、正常退出；换成 `ssh_job`
+（S4U 计划任务）就变成 `YOLO` 46.31 s、解释器打完 `DONE` 后卡在退出，甚至 `import torch` 三分多钟
+不结束。三次训练因此都没有真正开训，排查方向先后落在命令拼接、参数、数据/权重、TDR、Session 0
+CUDA hang、环境损坏上，逐一排除后才定位到这里。
+
+**根因**：Task Scheduler 任务的默认优先级是 `7`，映射到 `BELOW_NORMAL_PRIORITY_CLASS`。该主机上
+长期跑着多个 Normal 优先级的 `cmd.exe` 忙循环（各约 4.8 万 CPU 秒），BelowNormal 的任务只分到
+约 **0.8 % 的 CPU**：`import torch` 需要几秒 CPU，于是表现为「越来越慢 → 看起来卡死」。`ssh_exec`
+所在的登录会话是 Normal，所以同一条命令毫秒级完成——这也是「绕法：改用普通 SSH 前台」有效的原因。
+
+**修复**：
+
+- 计划任务注册时显式 `-Priority 4`（`NORMAL_PRIORITY_CLASS`；实测映射：3 → AboveNormal、
+  4/5/6 → Normal、7 → BelowNormal），见 `lib/windows.mjs` 的 `WINDOWS_TASK_PRIORITY`；
+- 任务脚本启动后先把**自身**优先级抬到 `Normal` 再拉起子进程（`WINDOWS_JOB_PRIORITY_CLASS`），
+  子进程继承——这样即使用旧版本注册的任务、或用户手工改过任务设置，也不会再退化；
+- `ssh_job` 与 `ssh_exec` 现在运行在同一优先级，替换关系成立。
+
+### 修复：平台错配预检把 Windows 上的 PowerShell 命令误判成 bash
+
+同一轮排查里发现：`detectPlatform()` 返回的是 `{ kind, family }` 对象，而 `detectShellMismatch()`
+拿它和字符串 `'windows'` 比较，条件永远不成立 → **Windows 主机上任何带 `Get-*` / `$env:` 的命令
+都被 `ssh_exec` / `ssh_job` 拒绝**，错误信息里还带着没展开的 `${platform}` 占位符。现在
+`detectShellMismatch()` 接受字符串或对象（新增 `platformKind()` 归一化），两处调用点也改为直接用
+真实平台名拼错误信息。
+
+### 验证
+
+- 离线：`node --test` **301 例全通过**（新增：任务脚本在拉起子进程前抬优先级、注册脚本带
+  `-Priority 4`、`detectShellMismatch` 接受 `{kind}` 对象且不再误报 Windows PowerShell 命令、
+  `platformKind` 归一化）。
+- 真机（`lldwb-pc-low`，Windows 10.0.26300）：用改动后源码生成的 `job.ps1` + 注册脚本在真实
+  计划任务里跑同一个探针：`TORCH_OK 1.62 s`、`DONE`、`RC=0`、`job.exit=0`，无 20 秒超时栈转储；
+  `torch._C` 回到 18 ms（退化时 1.25 s）。同一探针在退化版本上三分多钟仍未结束。
+- 对照实验（定位用）：同一探针在 `ssh_exec` 里用 `start /belownormal` 启动同样被饿死（953 s 超时），
+  证明与任务上下文无关、只与优先级有关。
+
 ## 0.7.0 — 2026-12-06
 
 > **版本号说明**：这次功能发版本应是 `0.3.0`，但 `v0.3.0` 已被**版本号收敛前的旧 tag** 占用

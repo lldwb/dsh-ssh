@@ -26,6 +26,7 @@ import {
   jobScript,
   loadSsh2,
   makeJobId,
+  platformKind,
   resolveHome,
   resolveRemotePath,
   shellQuote,
@@ -552,6 +553,34 @@ test('detectShellMismatch：正常命令不误报（宁可漏报不可误报）'
   assert.equal(detectShellMismatch('nvidia-smi; python train.py --epochs 3', 'linux'), null);
   assert.equal(detectShellMismatch('Get-ChildItem E:\data | Sort-Object Length', 'windows'), null);
   assert.equal(detectShellMismatch('', 'linux'), null);
+});
+
+test('detectShellMismatch：接受 detectPlatform 的 {kind, family} 返回值（回归：Windows 上的 PowerShell 命令曾被误判成 bash）', () => {
+  // 现场（2026-12-07）：detectPlatform 改成返回对象后，调用点没有同步，
+  // `platform !== 'windows'` 永远成立，于是 Windows 主机上任何带 Get-* 的命令
+  // 都被拒绝，报错信息里还带着没展开的 `${platform}` 占位符。
+  const windowsPlatform = { kind: 'windows', family: 'Windows 10.0.26300' };
+  assert.equal(detectShellMismatch('Get-ChildItem E:\\data | Sort-Object Length', windowsPlatform), null);
+  assert.equal(detectShellMismatch('Get-Process -Id $PID', windowsPlatform), null);
+  assert.equal(detectShellMismatch('$env:PATH', windowsPlatform), null);
+  // 对象形状下也要能拦住真正的错配。
+  const posixPlatform = { kind: 'posix', family: 'Linux' };
+  const mismatch = detectShellMismatch('Get-CimInstance Win32_OperatingSystem', posixPlatform);
+  assert.ok(mismatch !== null);
+  assert.equal(mismatch.found, 'PowerShell');
+  const bashOnWindows = detectShellMismatch('sudo apt-get install -y ffmpeg', windowsPlatform);
+  assert.ok(bashOnWindows !== null);
+  assert.equal(bashOnWindows.found, 'bash/sh');
+});
+
+test('platformKind：字符串与 {kind} 对象都归一化成同一个 kind', () => {
+  assert.equal(platformKind('windows'), 'windows');
+  assert.equal(platformKind('linux'), 'linux');
+  assert.equal(platformKind({ kind: 'windows', family: 'Windows 10.0.26300' }), 'windows');
+  assert.equal(platformKind({ kind: 'posix', family: 'Linux' }), 'posix');
+  assert.equal(platformKind(undefined), '');
+  assert.equal(platformKind(null), '');
+  assert.equal(platformKind({}), '');
 });
 
 test('isConnectionError：连接级错误可重试，命令失败不可重试', () => {

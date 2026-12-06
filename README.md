@@ -286,7 +286,7 @@ ssh_fetch host="gpu" url="https://example.com/models/weights.pt" remotePath="wei
 
 任务目录在远端 `<登录 home>/.dsh-ssh/jobs/<jobId>/`（绝对路径，例如 root 用户是 `/root/.dsh-ssh/jobs/<jobId>/`，Windows 是 `C:\Users\<user>\.dsh-ssh\jobs\<jobId>\`），里面有 `run.sh` / `job.ps1`、`job.pid`、`job.exit`、`job.log`。状态完全靠这些文件判定，所以机器上的其他进程与它无关，也不用 `pgrep`。jobId 形如 `train-20261021153000-ab12cd`（`label` 小写后 + 时间戳 + 随机串）。
 
-**Windows 上的后台任务**：脚本通过**计划任务**启动（`Start-Process` 的子进程会随 SSH 会话被系统杀掉，计划任务不会），所以 SSH 断开后任务继续跑。注册时使用 **S4U 主体**（`-LogonType S4U`，不需要保存密码，也不要求该用户当前有交互式登录会话——这正是无头 SSH 主机的常态）。任务脚本写完退出码后会**自行删除计划任务注册**（运行中的任务实例不受影响），所以不会被轮询的已完成任务也不会留下任务注册；`stop` 会结束进程树、把 `job.exit` 记为 `143`（仅在确实杀掉进程时；任务本来就已结束则不会伪报 143）并删除计划任务，`status` / `list` 还会兜底清扫崩溃任务的注册。若任务注册成功但脚本没回 PID（例如计划任务起不来），`ssh_job start` 会直接报错并带上 Task Scheduler 的 state / LastTaskResult，而不是返回一个永远 `unknown` 的幻影 job。
+**Windows 上的后台任务**：脚本通过**计划任务**启动（`Start-Process` 的子进程会随 SSH 会话被系统杀掉，计划任务不会），所以 SSH 断开后任务继续跑。注册时使用 **S4U 主体**（`-LogonType S4U`，不需要保存密码，也不要求该用户当前有交互式登录会话——这正是无头 SSH 主机的常态）。任务以 **Normal 优先级**运行：`-Priority 4` + 脚本启动后先把自身优先级抬到 `Normal` 再拉起子进程（子进程继承）。Windows 计划任务的默认优先级是 `BelowNormal`（`-Priority 7`），在同时跑着 Normal 级进程的机器上会几乎分不到 CPU，长任务的导入/训练因此可能长时间没有进展、看起来像卡死；`ssh_exec` 所在的登录会话本来就是 Normal，两者因此保持一致。任务脚本写完退出码后会**自行删除计划任务注册**（运行中的任务实例不受影响），所以不会被轮询的已完成任务也不会留下任务注册；`stop` 会结束进程树、把 `job.exit` 记为 `143`（仅在确实杀掉进程时；任务本来就已结束则不会伪报 143）并删除计划任务，`status` / `list` 还会兜底清扫崩溃任务的注册。若任务注册成功但脚本没回 PID（例如计划任务起不来），`ssh_job start` 会直接报错并带上 Task Scheduler 的 state / LastTaskResult，而不是返回一个永远 `unknown` 的幻影 job。
 
 ### `ssh_setup` — 让外部工具（git / rsync / git-annex）能用这台服务器
 
