@@ -93,7 +93,7 @@ export const inject = ['tools'];
  * Bumped whenever the observable behaviour changes, so "did the running process
  * pick up my edit" is answerable from the output alone.
  */
-export const BUILD = '2026-12-07.3';
+export const BUILD = '2026-12-07.4';
 
 /**
  * Volatile fields are editable from the settings page; the rest is load-time
@@ -420,6 +420,8 @@ export function apply(ctx, config) {
       'profiles.password': async (payload) => ({ profile: await service.setPassword(String(payload.name ?? ''), String(payload.password ?? '')) }),
       'profiles.passphrase': async (payload) => ({ profile: await service.setPassphrase(String(payload.name ?? ''), String(payload.passphrase ?? '')) }),
       'profiles.star': async (payload) => ({ profile: await service.starServer(String(payload.name ?? ''), payload.starred !== false) }),
+      'profiles.pin': async (payload) => ({ profile: await service.pinServer(String(payload.name ?? ''), payload.pinned !== false) }),
+      'profiles.move': async (payload) => ({ result: await service.moveServer(String(payload.name ?? ''), String(payload.direction ?? '')) }),
       'profiles.test': async (payload) => ({ test: await service.testServer(String(payload.name ?? '')) }),
     },
   });

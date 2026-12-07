@@ -4,6 +4,31 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/0.0.1/)，版本号遵循 `dsh-plugin-devkit` `conventions.md` §2 的档位编码（补丁 / 功能改造 / 整体变化）。
 
+## 0.8.1 — 2026-12-07
+
+### 新增：服务器列表支持上移 / 下移 / 置顶
+
+- 每行新增 **↑ / ↓**（组内移动一位）与 **置顶 / 取消置顶**；置顶的服务器始终排在普通服务器
+  前面，组内按保存顺序排列。组边界（第一台置顶的下移、第一台普通的上移等）按钮禁用，跨组只
+  通过置顶开关完成，不会「悄悄改变置顶状态」。
+- 顺序与置顶持久化在 `servers.json`：`order`（组内位置，移动时整组归一化为 0..n-1）与
+  `pinned`。旧档案没有 `order` 时按名字排序，第一次移动后补齐。`ssh_host list` 按同一顺序
+  输出（新增 `顶` 列）。
+- **行为变化**：列表从「按名字排序」改为「按保存顺序 / 用户排序」——这正是让 ↑/↓ 与置顶有意义
+  的前提；`ssh_host list` 的顺序也随之改变。
+- 实现：`lib/profiles.mjs` 新增 `sortProfiles` / `nextOrder` / `setPinned` / `moveProfile`，
+  `upsertProfile` 给新档案分配递增 order；`lib/service.mjs` 新增 `pinServer` / `moveServer`；
+  设置页走 RPC `profiles.pin` / `profiles.move`；`client.js` 增加三个按钮、组内边界禁用与 i18n。
+
+### 验证
+
+- 离线：`node --test` **338 例全绿**。新增排序/置顶/移动测试 7 例：插入顺序、置顶组优先、
+  取消置顶追加到普通组末尾、组内交换与归一化、跨组边界不移动、非法方向报错、星级+置顶在
+  更新/改名后保留；服务级测试用真实 service + 临时 home 验证列表顺序、边界与落盘。
+- UI 沙箱（`devkit_ui_open`，真实 Loader + 浏览器）：添加 alpha/beta/gamma → 点 alpha 的 ↓
+  得到 beta/alpha/gamma → gamma 置顶后顺序 gamma/beta/alpha 且显示「已置顶」、前两行 ↑ 禁用
+  （置顶组第一 + 普通组第一）→ `servers.json` 落盘 `pinned/order` → 刷新页面顺序保持。
+
 ## 0.8.0 — 2026-12-07
 
 ### 新增：服务器标星 + 未标星服务器的定期健康检查与失效清理

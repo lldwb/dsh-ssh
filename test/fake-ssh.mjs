@@ -25,6 +25,7 @@ export function profileView(overrides = {}) {
     user: 'root',
     auth: 'password',
     starred: false,
+    pinned: false,
     privateKeyPath: '',
     note: '',
     defaultRemoteDir: '',
@@ -210,6 +211,14 @@ export function fakeService(options = {}) {
     async starServer(name, starred) {
       calls.push(`starServer:${name}:${starred === true}`);
       return profileView({ name, starred: starred === true });
+    },
+    async pinServer(name, pinned) {
+      calls.push(`pinServer:${name}:${pinned === true}`);
+      return profileView({ name, pinned: pinned === true });
+    },
+    async moveServer(name, direction) {
+      calls.push(`moveServer:${name}:${direction}`);
+      return { profile: profileView({ name }), moved: true };
     },
     async testServer(name) {
       calls.push(`testServer:${name}`);

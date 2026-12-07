@@ -397,7 +397,37 @@ test('re-adding a name does not inherit a leftover health entry (EXP4)', async (
   assert.equal((await service.getServer('revived')).failureSince, iso(T0 + 31 * DAY));
 });
 
-// ──────────────────────────────── the watcher ─────────────────────────────────
+// ───────────────────────── order / pin through the service ─────────────────────
+
+test('the service lists profiles in user order and supports move/pin', async (t) => {
+  const { home, service } = makeService(t);
+  for (const name of ['alpha', 'beta', 'gamma']) await service.addServer({ name, host: `10.9.0.${name.length}`, user: 'root' });
+  assert.deepEqual((await service.listServers()).map((server) => server.name), ['alpha', 'beta', 'gamma']);
+
+  const moved = await service.moveServer('gamma', 'up');
+  assert.equal(moved.moved, true);
+  assert.deepEqual((await service.listServers()).map((server) => server.name), ['alpha', 'gamma', 'beta']);
+
+  const pinned = await service.pinServer('beta', true);
+  assert.equal(pinned.pinned, true);
+  assert.deepEqual((await service.listServers()).map((server) => server.name), ['beta', 'alpha', 'gamma'], 'pinned first');
+
+  await service.pinServer('beta', false);
+  assert.deepEqual((await service.listServers()).map((server) => server.name), ['alpha', 'gamma', 'beta'], 'unpin appends to the normal group');
+
+  // Boundary: the first normal server cannot move above the pinned group.
+  await service.pinServer('gamma', true);
+  const blocked = await service.moveServer('alpha', 'up');
+  assert.equal(blocked.moved, false);
+  assert.deepEqual((await service.listServers()).map((server) => server.name), ['gamma', 'alpha', 'beta']);
+
+  // Persistence: pinned/order are in servers.json, not only in memory.
+  const raw = JSON.parse(fs.readFileSync(serversFilePath(home), 'utf8'));
+  assert.equal(raw.servers.gamma.pinned, true);
+  assert.equal(raw.servers.gamma.order, 1);
+  assert.equal(raw.servers.alpha.order, 0);
+  assert.equal(raw.servers.beta.order, 2);
+});
 
 test('the watcher runs a round after the startup delay and stops on dispose', async () => {
   let rounds = 0;

@@ -22,14 +22,18 @@ import {
   emptyStore,
   findProfile,
   listProfiles,
+  moveProfile,
   normalizeProfile,
+  nextOrder,
   passphraseRefFor,
   readStore,
   removeProfile,
   renameProfile,
   resolveDshHome,
   serversFilePath,
+  setPinned,
   setStarred,
+  sortProfiles,
   upsertProfile,
   writeStore,
 } from '../lib/profiles.mjs';
@@ -444,6 +448,90 @@ test('starred survives updates and renames', () => {
   assert.equal(renamed.profile.starred, true, 'a rename keeps the star');
 });
 
+// ───────────────────────── order, pin and move ────────────────────────────────
+
+/** Build a store of three profiles with explicit orders 0/1/2. */
+function orderedStore() {
+  let store = emptyStore();
+  store = upsertProfile(store, { name: 'a', host: 'h', user: 'u' }, NOW).store; // order 0
+  store = upsertProfile(store, { name: 'b', host: 'h', user: 'u' }, NOW).store; // order 1
+  store = upsertProfile(store, { name: 'c', host: 'h', user: 'u' }, NOW).store; // order 2
+  return store;
+}
+
+test('new profiles get increasing orders and listProfiles follows them', () => {
+  const store = orderedStore();
+  assert.equal(store.servers.a.order, 0);
+  assert.equal(store.servers.c.order, 2);
+  assert.deepEqual(listProfiles(store).map((profile) => profile.name), ['a', 'b', 'c']);
+  assert.equal(nextOrder(store), 3);
+});
+
+test('sortProfiles: pinned first, then order, then name; missing order sorts last', () => {
+  const profiles = [
+    { name: 'z', pinned: false, order: 5 },
+    { name: 'n', pinned: false }, // legacy: no order
+    { name: 'p2', pinned: true, order: 1 },
+    { name: 'p1', pinned: true, order: 0 },
+  ];
+  assert.deepEqual(sortProfiles(profiles).map((profile) => profile.name), ['p1', 'p2', 'z', 'n']);
+});
+
+test('setPinned puts the profile on top of its group and unpin appends to the normal group', () => {
+  let store = orderedStore();
+  const pinned = setPinned(store, 'c', true, LATER);
+  assert.equal(pinned.changed, true);
+  assert.equal(pinned.profile.pinned, true);
+  assert.equal(listProfiles(pinned.store)[0].name, 'c', 'the newly pinned server goes first');
+  // Pinning a second one puts it above the first pinned one.
+  const second = setPinned(pinned.store, 'a', true, LATER);
+  assert.deepEqual(listProfiles(second.store).filter((p) => p.pinned === true).map((p) => p.name), ['a', 'c']);
+  // Unpinning appends to the end of the normal group.
+  const unpinned = setPinned(second.store, 'a', false, LATER);
+  assert.deepEqual(listProfiles(unpinned.store).map((p) => p.name), ['c', 'b', 'a']);
+  // Same-value toggle is a no-op and does not touch the store.
+  const noop = setPinned(unpinned.store, 'b', false, LATER);
+  assert.equal(noop.changed, false);
+  assert.throws(() => setPinned(unpinned.store, 'missing', true, LATER), /no server named/);
+});
+
+test('moveProfile swaps with the neighbour inside the same group and renumbers', () => {
+  let store = orderedStore();
+  const moved = moveProfile(store, 'c', 'up', LATER);
+  assert.equal(moved.moved, true);
+  assert.deepEqual(listProfiles(moved.store).map((profile) => profile.name), ['a', 'c', 'b']);
+  assert.deepEqual(listProfiles(moved.store).map((profile) => profile.order), [0, 1, 2], 'orders stay canonical');
+
+  const back = moveProfile(moved.store, 'c', 'down', LATER);
+  assert.deepEqual(listProfiles(back.store).map((profile) => profile.name), ['a', 'b', 'c']);
+});
+
+test('moveProfile never crosses the pin boundary and is a no-op at the group edge', () => {
+  let store = orderedStore();
+  store = setPinned(store, 'a', true, NOW).store; // pinned: a; normal: b, c
+  assert.equal(moveProfile(store, 'a', 'up', LATER).moved, false, 'first pinned cannot move up');
+  assert.equal(moveProfile(store, 'a', 'down', LATER).moved, false, 'moving down must not cross into the normal group');
+  assert.equal(moveProfile(store, 'b', 'up', LATER).moved, false, 'first normal cannot move above a pinned server');
+  assert.equal(moveProfile(store, 'c', 'down', LATER).moved, false, 'last normal cannot move down');
+  assert.equal(moveProfile(store, 'b', 'down', LATER).moved, true);
+  assert.deepEqual(listProfiles(moveProfile(store, 'b', 'down', LATER).store).map((p) => p.name), ['a', 'c', 'b']);
+  assert.throws(() => moveProfile(store, 'a', 'sideways', LATER), /`direction`/);
+  assert.throws(() => moveProfile(store, 'missing', 'up', LATER), /no server named/);
+});
+
+test('starred/pinned survive updates, renames and reordering', () => {
+  let store = orderedStore();
+  store = setStarred(store, 'b', true, NOW).store;
+  store = setPinned(store, 'b', true, NOW).store;
+  const updated = upsertProfile(store, { name: 'b', note: 'n' }, LATER);
+  assert.equal(updated.profile.starred, true);
+  assert.equal(updated.profile.pinned, true);
+  const renamed = renameProfile(updated.store, { name: 'b', renameTo: 'bb' }, LATER);
+  assert.equal(renamed.profile.starred, true);
+  assert.equal(renamed.profile.pinned, true);
+  assert.equal(renamed.profile.order, updated.profile.order);
+});
+
 // ─────────────────────────────── removeProfile ────────────────────────────────
 
 test('removeProfile removes an existing profile and reports it', () => {
@@ -463,13 +551,19 @@ test('removeProfile is a no-op for an unknown name but still validates it', () =
 
 // ──────────────────────────────── listProfiles ─────────────────────────────────
 
-test('listProfiles sorts by name and preserves every entry', () => {
+test('listProfiles follows insertion order and only falls back to name on a tie', () => {
+  // Ordering became user-controlled in 0.8.1: the list shows the persisted order,
+  // not the alphabetical order (that change is what makes ↑/↓ and 置顶 meaningful).
   let store = emptyStore();
   for (const name of ['b', 'a', 'c']) store = upsertProfile(store, { name, host: `${name}.example`, user: 'u' }, NOW).store;
   assert.deepEqual(
     listProfiles(store).map((profile) => profile.name),
-    ['a', 'b', 'c'],
+    ['b', 'a', 'c'],
   );
+  // A legacy store without `order` has no position information, so it keeps the
+  // previous name-sorted appearance until the first move renumbers it.
+  const legacy = { version: 1, servers: { c: { name: 'c', host: 'h' }, a: { name: 'a', host: 'h' } } };
+  assert.deepEqual(listProfiles(legacy).map((profile) => profile.name), ['a', 'c']);
   assert.equal(listProfiles(emptyStore()).length, 0);
 });
 

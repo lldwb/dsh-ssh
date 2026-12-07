@@ -60,6 +60,11 @@ window.__ModuleLoader__.load({
       nameEditHint: 'Renaming only changes the label the agent uses; the stored password keeps working.',
       starServer: 'Star this server',
       unstarServer: 'Remove the star',
+      moveUp: 'Move up',
+      moveDown: 'Move down',
+      pinServer: 'Pin to top',
+      unpinServer: 'Unpin',
+      pinnedNote: '📌 Pinned: stays at the top of this list.',
       starredNote: '★ Starred: skipped by the periodic health check and never removed automatically.',
       staleRow: 'Unreachable since {when} ({days} days)',
       staleRowLessThanDay: 'Unreachable since {when} (less than a day)',
@@ -168,6 +173,11 @@ window.__ModuleLoader__.load({
       nameEditHint: '改名只影响 agent 使用的名字；已保存的密码会保留。',
       starServer: '标星（不参与健康检查，不会被自动删除）',
       unstarServer: '取消标星',
+      moveUp: '上移',
+      moveDown: '下移',
+      pinServer: '置顶',
+      unpinServer: '取消置顶',
+      pinnedNote: '📌 已置顶：始终排在最前。',
       starredNote: '★ 已标星：不参与定期健康检查，也不会被自动删除。',
       staleRow: '自 {when} 起连不上（{days} 天）',
       staleRowLessThanDay: '自 {when} 起连不上（不到 1 天）',
@@ -863,6 +873,9 @@ window.__ModuleLoader__.load({
       }
       // 星标与健康状态：标星的服务器不参与定期检查、不会被自动删除；未标星且正在失败的
       // 服务器明确写出「从什么时候起连不上」，别让用户以为它只是慢。
+      if (profile.pinned === true) {
+        children.push(jsx('p', { style: HINT_STYLE, children: t('pinnedNote') }, 'pinned'));
+      }
       if (profile.starred === true) {
         children.push(jsx('p', { style: HINT_STYLE, children: t('starredNote') }, 'starred'));
       } else if (typeof profile.failureSince === 'string' && profile.failureSince !== '') {
@@ -881,6 +894,49 @@ window.__ModuleLoader__.load({
       // 会阻塞页面，也会在浏览器禁弹窗时静默失败。
       /** @type {any[]} */
       const buttons = [
+        // 排序：↑ / ↓ 在「置顶组 / 普通组」内部移动（跨组要靠置顶开关），所以组边界上禁用。
+        jsx(
+          'button',
+          {
+            type: 'button',
+            style: buttonStyle('secondary', rowDisabled || props.canUp !== true),
+            disabled: rowDisabled || props.canUp !== true,
+            title: t('moveUp'),
+            onClick: () => {
+              props.page.moveProfile(profile.name, 'up');
+            },
+            children: '↑'
+          },
+          'up'
+        ),
+        jsx(
+          'button',
+          {
+            type: 'button',
+            style: buttonStyle('secondary', rowDisabled || props.canDown !== true),
+            disabled: rowDisabled || props.canDown !== true,
+            title: t('moveDown'),
+            onClick: () => {
+              props.page.moveProfile(profile.name, 'down');
+            },
+            children: '↓'
+          },
+          'down'
+        ),
+        jsx(
+          'button',
+          {
+            type: 'button',
+            style: buttonStyle(profile.pinned === true ? 'primary' : 'secondary', rowDisabled),
+            disabled: rowDisabled,
+            title: profile.pinned === true ? t('unpinServer') : t('pinServer'),
+            onClick: () => {
+              props.page.togglePin(profile.name);
+            },
+            children: profile.pinned === true ? t('unpinServer') : t('pinServer')
+          },
+          'pin'
+        ),
         jsx(
           'button',
           {
@@ -1366,18 +1422,23 @@ window.__ModuleLoader__.load({
             'div',
             {
               style: { display: 'flex', flexDirection: 'column' },
-              children: state.profiles.map((profile) =>
-                jsx(
+              children: state.profiles.map((profile, index) => {
+                const previous = state.profiles[index - 1];
+                const next = state.profiles[index + 1];
+                const sameGroup = (other) => other !== undefined && (other.pinned === true) === (profile.pinned === true);
+                return jsx(
                   ServerRow,
                   {
                     t,
                     profile,
                     row: state.rows[profile.name] === undefined ? EMPTY_ROW : state.rows[profile.name],
-                    page: props.page
+                    page: props.page,
+                    canUp: sameGroup(previous),
+                    canDown: sameGroup(next)
                   },
                   profile.name
-                )
-              )
+                );
+              })
             },
             'list'
           )
@@ -1472,6 +1533,8 @@ window.__ModuleLoader__.load({
                   startAdd: props.startAdd,
                   startEdit: props.startEdit,
                   toggleStar: props.toggleStar,
+                  moveProfile: props.moveProfile,
+                  togglePin: props.togglePin,
                   cancelDraft: props.cancelDraft,
                   draftField: props.draftField,
                   submitDraft: props.submitDraft,
@@ -1969,6 +2032,49 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * 上移 / 下移一位（只在置顶组 / 普通组内部；跨组用置顶开关）。
+       *
+       * @param {string} name - 服务器名。
+       * @param {'up' | 'down'} direction - 方向。
+       * @returns {Promise<void>} 完成。
+       */
+      async moveProfile(name, direction) {
+        if (this.disposed || this.rowOf(name).busy !== '') return;
+        this.patchRow(name, { busy: 'move', error: '' });
+        try {
+          await this.call('profiles.move', { name, direction });
+          if (this.disposed) return;
+          this.patchRow(name, { busy: '' });
+          await this.load();
+        } catch (error) {
+          if (this.disposed) return;
+          this.patchRow(name, { busy: '', error: messageOf(error) });
+        }
+      }
+
+      /**
+       * 置顶 / 取消置顶（置顶的始终排在最前）。
+       *
+       * @param {string} name - 服务器名。
+       * @returns {Promise<void>} 完成。
+       */
+      async togglePin(name) {
+        if (this.disposed || this.rowOf(name).busy !== '') return;
+        const profile = this.profiles.find((item) => item.name === name);
+        if (profile === undefined) return;
+        this.patchRow(name, { busy: 'pin', error: '' });
+        try {
+          await this.call('profiles.pin', { name, pinned: profile.pinned !== true });
+          if (this.disposed) return;
+          this.patchRow(name, { busy: '' });
+          await this.load();
+        } catch (error) {
+          if (this.disposed) return;
+          this.patchRow(name, { busy: '', error: messageOf(error) });
+        }
+      }
+
+      /**
        * 测试一台服务器：连上去并取 hostname / 内核 / uptime / 往返耗时。
        *
        * @param {string} name - 服务器名。
@@ -2099,6 +2205,8 @@ window.__ModuleLoader__.load({
           startAdd: () => this.startAdd(),
           startEdit: (name) => this.startEdit(name),
         toggleStar: (name) => this.toggleStar(name),
+        moveProfile: (name, direction) => this.moveProfile(name, direction),
+        togglePin: (name) => this.togglePin(name),
           cancelDraft: () => this.cancelDraft(),
           draftField: (key, value) => this.draftField(key, value),
           submitDraft: () => this.submitDraft(),
