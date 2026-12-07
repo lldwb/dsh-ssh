@@ -126,6 +126,11 @@ test('health file round-trips and tolerates missing/corrupt content', (t) => {
 
 // ───────────────────────────── service stale round ────────────────────────────
 
+/** The error a fake probe throws for a "connection-level" failure. */
+const DOWN = 'connect ECONNREFUSED 10.0.0.9:22';
+/** The error a fake probe throws for a local/config failure (must NOT count). */
+const LOCAL = 'dsh-ssh: no password stored for "nopass" — open the settings page';
+
 /** Build a service whose probe is a scripted fake and whose clock is ours. */
 function makeService(t, options = {}) {
   const home = tempHome(t);
@@ -150,7 +155,7 @@ function makeService(t, options = {}) {
       probe: async (profile) => {
         state.probed.push(String(profile.name));
         if (typeof state.probeHook === 'function') await state.probeHook(profile);
-        if (state.failing.has(String(profile.name))) throw new Error(`fake down: ${String(profile.name)}`);
+        if (state.failing.has(String(profile.name))) throw new Error(DOWN);
       },
       logger: { info: (message) => state.logs.push(message), warn: (message) => state.logs.push(message) },
     },
@@ -319,6 +324,77 @@ test('a renamed server keeps its failure streak (rename cannot dodge cleanup)', 
   state.now = T0 + 30 * DAY;
   const summary = await service.staleRound();
   assert.deepEqual(summary.removed, ['new']);
+});
+
+// ─────────────── regressions for the destructive paths (review EXP1–EXP4) ───────────────
+
+test('local config errors never advance the deletion clock (EXP1)', async (t) => {
+  const { service, state } = makeService(t);
+  await service.addServer({ name: 'nopass', host: '10.0.0.20', user: 'root' });
+  // Simulate "no password stored" / "private key unreadable": a local error.
+  const originalProbe = state.probeHook;
+  state.probeHook = async () => {
+    if (originalProbe !== null) await originalProbe();
+    throw new Error(LOCAL);
+  };
+  for (const day of [0, 10, 31, 365]) {
+    state.now = T0 + day * DAY;
+    const summary = await service.staleRound();
+    if (day > 0) assert.equal(summary.notCounted, 1, `day ${day}: local error must be counted as notCounted`);
+    assert.deepEqual(summary.removed, [], `day ${day}: a local error must never remove the profile`);
+  }
+  const view = await service.getServer('nopass');
+  assert.equal(view.failureSince, '', 'a local error must not start a failure streak');
+  assert.match(view.lastError, /no password stored/);
+  assert.equal((await service.listServers()).length, 1);
+});
+
+test('changing the connection identity resets the failure streak (EXP2)', async (t) => {
+  const { service, state } = makeService(t);
+  await service.addServer({ name: 'moved', host: '10.0.0.21', user: 'root' });
+  state.failing.add('moved');
+  await service.staleRound(); // streak starts at T0
+  state.now = T0 + 29 * DAY;
+  await service.staleRound();
+  // The user fixes the host on day 29 (new machine, new IP).
+  await service.updateServer({ name: 'moved', host: '10.0.0.22' });
+  assert.equal((await service.getServer('moved')).failureSince, '', 'a new host must start a new clock');
+  state.now = T0 + 30 * DAY;
+  const summary = await service.staleRound();
+  assert.deepEqual(summary.removed, [], 'one failure against the NEW host must not delete it');
+  assert.equal((await service.getServer('moved')).failureSince, iso(T0 + 30 * DAY));
+});
+
+test('starring and unstarring resets the streak, so unstar does not delete instantly (EXP3)', async (t) => {
+  const { service, state } = makeService(t);
+  await service.addServer({ name: 'frozen', host: '10.0.0.23', user: 'root' });
+  state.failing.add('frozen');
+  await service.staleRound(); // streak starts at T0
+  await service.starServer('frozen', true);
+  assert.equal((await service.getServer('frozen')).failureSince, '', 'starring clears the frozen streak');
+  state.now = T0 + 60 * DAY;
+  // While starred there is no probing; then the user unstars.
+  await service.starServer('frozen', false);
+  const summary = await service.staleRound();
+  assert.deepEqual(summary.removed, [], 'unstar must not delete using a stale streak');
+  const view = await service.getServer('frozen');
+  assert.equal(view.failureSince, iso(T0 + 60 * DAY), 'a fresh streak starts at the first failure after unstar');
+});
+
+test('re-adding a name does not inherit a leftover health entry (EXP4)', async (t) => {
+  const { home, service, state } = makeService(t);
+  // Leave a stale health entry for a name that does not exist yet.
+  writeHealth(healthFilePath(home), {
+    version: HEALTH_VERSION,
+    servers: { revived: { lastCheckedAt: iso(T0), lastOkAt: '', failureSince: iso(T0), lastError: 'old' } },
+  });
+  await service.addServer({ name: 'revived', host: '10.0.0.24', user: 'root' });
+  assert.equal(readHealth(healthFilePath(home)).health.servers.revived, undefined, 'add must drop the leftover entry');
+  state.failing.add('revived');
+  state.now = T0 + 31 * DAY;
+  const summary = await service.staleRound();
+  assert.deepEqual(summary.removed, [], 'the new profile must start its own clock');
+  assert.equal((await service.getServer('revived')).failureSince, iso(T0 + 31 * DAY));
 });
 
 // ──────────────────────────────── the watcher ─────────────────────────────────
