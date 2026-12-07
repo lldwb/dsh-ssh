@@ -55,6 +55,7 @@ import z from '@deepseek-ai/schemastery';
 
 import { resolveDshHome } from './lib/profiles.mjs';
 import { createSshService } from './lib/service.mjs';
+import { startStaleWatcher } from './lib/stale-watch.mjs';
 import { SKILL_DEFINITION, SKILL_NAME } from './lib/skill.mjs';
 import { buildTools, withConnectionLease } from './lib/tools.mjs';
 import { mountRpc } from './lib/rpc.mjs';
@@ -92,7 +93,7 @@ export const inject = ['tools'];
  * Bumped whenever the observable behaviour changes, so "did the running process
  * pick up my edit" is answerable from the output alone.
  */
-export const BUILD = '2026-12-07.2';
+export const BUILD = '2026-12-07.3';
 
 /**
  * Volatile fields are editable from the settings page; the rest is load-time
@@ -134,6 +135,13 @@ export const Config = z.object({
   connectFailureThreshold: z.number().step(1).min(1).max(10).default(3).volatile(),
   // 熔断冷却时长（毫秒）。冷却期内调用直接失败并提示检查网络/主机。
   connectCooldownMs: z.number().step(1000).min(1000).max(600000).default(60000).volatile(),
+  // ── 标星与失效清理（0.8.0）─────────────────────────────────────────────────
+  // 未标星服务器的健康探测间隔（小时）：0 = 不探测，1–168（一周）。
+  // 标星服务器完全不参与探测，也不会被自动删除。
+  staleCheckHours: z.number().step(1).min(0).max(168).default(6).volatile(),
+  // 未标星服务器连续连不上多少天后自动删除档案：0 = 只记录、不删除；1–365。
+  // 计时从「最近一次成功连接之后的第一次失败」开始，期间只要成功一次就清零。
+  staleDeleteDays: z.number().step(1).min(0).max(365).default(30).volatile(),
   // Which side does the downloading in `ssh_fetch`. On by default: a rented GPU
   // box often has slow, metered or filtered outbound access while the desktop has
   // a proxy, so "download here, then upload" is the safer default; switching it
@@ -302,11 +310,21 @@ export function apply(ctx, config) {
     retryBackoffMs: Number(readOption(config, 'retryBackoffMs', 400)),
     connectFailureThreshold: Number(readOption(config, 'connectFailureThreshold', 3)),
     connectCooldownMs: Number(readOption(config, 'connectCooldownMs', 60000)),
+    // 0.8.0：标星/失效清理（0 = 关闭对应行为）。volatile，改设置无需重启。
+    staleCheckHours: Number(readOption(config, 'staleCheckHours', 6)),
+    staleDeleteDays: Number(readOption(config, 'staleDeleteDays', 30)),
     preferLocalRelay: readOption(config, 'preferLocalRelay', true) !== false,
   });
 
   const service = createSshService({ ctx, dshHome, options });
   const definitions = buildTools(ctx, { service, options });
+
+  // 0.8.0：未标星服务器的健康探测与失效清理。一轮只探测未标星的服务器；标星的既不被
+  // 探测也不会被自动删除。定时器 unref、插件卸载即清除，首轮延迟一分钟（不拖慢启动）。
+  ctx.effect(
+    () => startStaleWatcher({ service, options, logger: ctx.logger, startupDelayMs: 60_000 }),
+    'dsh-ssh: stale-server watcher',
+  );
 
   // On-demand gate: the six tools do not enter the model's tool table until the
   // `ssh-remote` skill is loaded (saves ~20 000 characters of schema per request).
@@ -401,6 +419,7 @@ export function apply(ctx, config) {
       'profiles.remove': async (payload) => ({ result: await service.removeServer(String(payload.name ?? '')) }),
       'profiles.password': async (payload) => ({ profile: await service.setPassword(String(payload.name ?? ''), String(payload.password ?? '')) }),
       'profiles.passphrase': async (payload) => ({ profile: await service.setPassphrase(String(payload.name ?? ''), String(payload.passphrase ?? '')) }),
+      'profiles.star': async (payload) => ({ profile: await service.starServer(String(payload.name ?? ''), payload.starred !== false) }),
       'profiles.test': async (payload) => ({ test: await service.testServer(String(payload.name ?? '')) }),
     },
   });

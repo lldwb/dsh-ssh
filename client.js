@@ -58,6 +58,16 @@ window.__ModuleLoader__.load({
       name: 'Name',
       nameHint: 'Letters, digits, dot, underscore and dash; this is what the agent uses to pick the server.',
       nameEditHint: 'Renaming only changes the label the agent uses; the stored password keeps working.',
+      starServer: 'Star this server',
+      unstarServer: 'Remove the star',
+      starredNote: '★ Starred: skipped by the periodic health check and never removed automatically.',
+      staleRow: 'Unreachable since {when} ({days} days)',
+      staleRowLessThanDay: 'Unreachable since {when} (less than a day)',
+      staleLastError: 'Last error: {error}',
+      healthCheckHours: 'Health check interval (hours)',
+      healthCheckHoursHint: 'Only unstarred servers are probed. 0 disables the probe; range 1–168 hours.',
+      autoRemoveDays: 'Auto-remove after (days)',
+      autoRemoveDaysHint: 'An unstarred server unreachable for this many days is archived and removed. 0 never removes; range 1–365 days.',
       host: 'Host',
       port: 'Port',
       user: 'User',
@@ -156,6 +166,16 @@ window.__ModuleLoader__.load({
       name: '名称',
       nameHint: '字母、数字、点、下划线、短横线；agent 用它来选择服务器。',
       nameEditHint: '改名只影响 agent 使用的名字；已保存的密码会保留。',
+      starServer: '标星（不参与健康检查，不会被自动删除）',
+      unstarServer: '取消标星',
+      starredNote: '★ 已标星：不参与定期健康检查，也不会被自动删除。',
+      staleRow: '自 {when} 起连不上（{days} 天）',
+      staleRowLessThanDay: '自 {when} 起连不上（不到 1 天）',
+      staleLastError: '最近错误：{error}',
+      healthCheckHours: '健康检查间隔（小时）',
+      healthCheckHoursHint: '只探测未标星的服务器。0 = 关闭；范围 1–168 小时。',
+      autoRemoveDays: '连不上多少天后自动删除',
+      autoRemoveDaysHint: '未标星服务器连续连不上这么多天会被备份后删除。0 = 永不删除；范围 1–365 天。',
       host: '主机',
       port: '端口',
       user: '用户名',
@@ -841,12 +861,40 @@ window.__ModuleLoader__.load({
       if (profile.auth === 'key' && profile.privateKeyPath !== '') {
         children.push(jsx('p', { style: HINT_STYLE, children: `${t('keyPath')}: ${profile.privateKeyPath}` }));
       }
+      // 星标与健康状态：标星的服务器不参与定期检查、不会被自动删除；未标星且正在失败的
+      // 服务器明确写出「从什么时候起连不上」，别让用户以为它只是慢。
+      if (profile.starred === true) {
+        children.push(jsx('p', { style: HINT_STYLE, children: t('starredNote') }, 'starred'));
+      } else if (typeof profile.failureSince === 'string' && profile.failureSince !== '') {
+        const days = typeof profile.failureDays === 'number' ? profile.failureDays : -1;
+        const base = days >= 1
+          ? t('staleRow').replace('{when}', profile.failureSince).replace('{days}', String(days))
+          : t('staleRowLessThanDay').replace('{when}', profile.failureSince);
+        const error = typeof profile.lastError === 'string' && profile.lastError !== ''
+          ? ` · ${t('staleLastError').replace('{error}', profile.lastError)}`
+          : '';
+        children.push(jsx('p', { style: { ...HINT_STYLE, color: COLOR_ERROR }, children: `${base}${error}` }, 'stale'));
+      }
 
-      // 动作按钮：测试 / 设置密码 / 编辑 / 删除。删除是两段式（同一行里变成
+      // 动作按钮：星标 / 测试 / 设置密码 / 编辑 / 删除。删除是两段式（同一行里变成
       // 「确认删除」+「保留」），不用 window.confirm —— 原生对话框在自动化验证里
       // 会阻塞页面，也会在浏览器禁弹窗时静默失败。
       /** @type {any[]} */
       const buttons = [
+        jsx(
+          'button',
+          {
+            type: 'button',
+            style: buttonStyle(row.confirmRemove ? 'secondary' : 'primary', rowDisabled),
+            disabled: rowDisabled,
+            title: profile.starred === true ? t('unstarServer') : t('starServer'),
+            onClick: () => {
+              props.page.toggleStar(profile.name);
+            },
+            children: profile.starred === true ? '★' : '☆'
+          },
+          'star'
+        ),
         jsx(
           'button',
           {
@@ -1423,6 +1471,7 @@ window.__ModuleLoader__.load({
                   reload: props.reload,
                   startAdd: props.startAdd,
                   startEdit: props.startEdit,
+                  toggleStar: props.toggleStar,
                   cancelDraft: props.cancelDraft,
                   draftField: props.draftField,
                   submitDraft: props.submitDraft,
@@ -1505,6 +1554,44 @@ window.__ModuleLoader__.load({
                               }
                             },
                             'connectTimeoutMs'
+                          ),
+                          jsx(
+                            P.SettingsValueField,
+                            {
+                              id: 'dsh-ssh-stale-check-hours',
+                              label: t('healthCheckHours'),
+                              hint: t('healthCheckHoursHint'),
+                              ...valueLabels,
+                              numeric: true,
+                              disabled: !state.writable,
+                              ...state.staleCheckHours,
+                              onEdit: (text) => {
+                                props.edit('staleCheckHours', text);
+                              },
+                              onReset: () => {
+                                props.resetField('staleCheckHours');
+                              }
+                            },
+                            'staleCheckHours'
+                          ),
+                          jsx(
+                            P.SettingsValueField,
+                            {
+                              id: 'dsh-ssh-stale-delete-days',
+                              label: t('autoRemoveDays'),
+                              hint: t('autoRemoveDaysHint'),
+                              ...valueLabels,
+                              numeric: true,
+                              disabled: !state.writable,
+                              ...state.staleDeleteDays,
+                              onEdit: (text) => {
+                                props.edit('staleDeleteDays', text);
+                              },
+                              onReset: () => {
+                                props.resetField('staleDeleteDays');
+                              }
+                            },
+                            'staleDeleteDays'
                           ),
                           jsx(
                             ToggleRow,
@@ -1618,6 +1705,8 @@ window.__ModuleLoader__.load({
             settingsTextOrEmptyField('defaultHost'),
             P.settingsNumberField('maxOutputBytes'),
             P.settingsNumberField('connectTimeoutMs'),
+            P.settingsNumberField('staleCheckHours'),
+            P.settingsNumberField('staleDeleteDays'),
             settingsBooleanField('preferLocalRelay')
           ],
           []
@@ -1639,6 +1728,8 @@ window.__ModuleLoader__.load({
           defaultHost: this.form.field('defaultHost'),
           maxOutputBytes: this.form.field('maxOutputBytes'),
           connectTimeoutMs: this.form.field('connectTimeoutMs'),
+          staleCheckHours: this.form.field('staleCheckHours'),
+          staleDeleteDays: this.form.field('staleDeleteDays'),
           preferLocalRelay: this.form.field('preferLocalRelay'),
           loading: this.loading,
           loadError: this.loadError,
@@ -1853,6 +1944,31 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * 切换一台服务器的星标。
+       *
+       * 标星 = 用户「保留这台」的声明：不参与定期健康检查，也不会因为连不上被自动删除。
+       * 所以这里只发一次 RPC 并刷新清单，不做删除确认之类的额外交互。
+       *
+       * @param {string} name - 服务器名。
+       * @returns {Promise<void>} 完成。
+       */
+      async toggleStar(name) {
+        if (this.disposed || this.rowOf(name).busy !== '') return;
+        const profile = this.profiles.find((item) => item.name === name);
+        if (profile === undefined) return;
+        this.patchRow(name, { busy: 'star', error: '' });
+        try {
+          await this.call('profiles.star', { name, starred: profile.starred !== true });
+          if (this.disposed) return;
+          this.patchRow(name, { busy: '' });
+          await this.load();
+        } catch (error) {
+          if (this.disposed) return;
+          this.patchRow(name, { busy: '', error: messageOf(error) });
+        }
+      }
+
+      /**
        * 测试一台服务器：连上去并取 hostname / 内核 / uptime / 往返耗时。
        *
        * @param {string} name - 服务器名。
@@ -1982,6 +2098,7 @@ window.__ModuleLoader__.load({
           reload: () => this.load(),
           startAdd: () => this.startAdd(),
           startEdit: (name) => this.startEdit(name),
+        toggleStar: (name) => this.toggleStar(name),
           cancelDraft: () => this.cancelDraft(),
           draftField: (key, value) => this.draftField(key, value),
           submitDraft: () => this.submitDraft(),

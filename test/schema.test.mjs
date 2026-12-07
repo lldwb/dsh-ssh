@@ -23,7 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { validateSchemaNode, validateValue, ALLOWED_KEYWORDS } from './strict-schema.mjs';
-import { fakeSftp, tempDir, toolsFor } from './fake-ssh.mjs';
+import { fakeSftp, profileView, tempDir, toolsFor } from './fake-ssh.mjs';
 
 /** Validate one tool result and return the violations. */
 function violationsOf(tool, value) {
@@ -141,6 +141,8 @@ test('ssh_host: every action returns a value that satisfies its own schema', asy
     [{ action: 'show', name: 'live' }, 'show'],
     [{ action: 'add', name: 'new', host: 'h', user: 'u' }, 'add'],
     [{ action: 'update', name: 'live', note: 'n' }, 'update'],
+    [{ action: 'star', name: 'live' }, 'star'],
+    [{ action: 'star', name: 'live', starred: false }, 'unstar'],
     [{ action: 'remove', name: 'live' }, 'remove'],
     [{ action: 'password', name: 'live', password: 'x' }, 'password'],
     [{ action: 'test', name: 'live' }, 'test'],
@@ -163,6 +165,24 @@ test('ssh_host: a missing name for show/remove/test is a readable failure, not a
   }
 });
 
+test('ssh_host: "star" defaults to starring and reports the new state', async () => {
+  const { byName, fake } = toolsFor();
+  const tool = byName.get('ssh_host');
+  const starred = await tool.execute({ action: 'star', name: 'live' });
+  assert.equal(starred.ok, true);
+  assert.ok(fake.calls.includes('starServer:live:true'), 'star defaults to true');
+  assert.equal(starred.profile.starred, true);
+  assert.match(starred.summary, /已标星/);
+  assert.deepEqual(violationsOf(tool, starred), []);
+
+  const unstarred = await tool.execute({ action: 'star', name: 'live', starred: false });
+  assert.equal(unstarred.ok, true);
+  assert.ok(fake.calls.includes('starServer:live:false'));
+  assert.equal(unstarred.profile.starred, false);
+  assert.match(unstarred.summary, /取消标星/);
+  assert.deepEqual(violationsOf(tool, unstarred), []);
+});
+
 test('ssh_host: a thrown service error becomes ok:false with the message', async () => {
   const { byName, fake } = toolsFor();
   const tool = byName.get('ssh_host');
@@ -180,18 +200,7 @@ test('ssh_host: "update" forwards renameTo, reports the rename and warns about a
   const tool = byName.get('ssh_host');
   fake.service.updateServer = async (input) => {
     fake.calls.push(`updateServer:${input.name}:${input.renameTo ?? ''}`);
-    return {
-      name: String(input.renameTo ?? input.name),
-      host: 'h',
-      port: 22,
-      user: 'u',
-      auth: 'password',
-      privateKeyPath: '',
-      note: '',
-      defaultRemoteDir: '',
-      passwordConfigured: false,
-      updatedAt: '',
-    };
+    return profileView({ name: String(input.renameTo ?? input.name), host: 'h', user: 'u', passwordConfigured: false });
   };
   const value = await tool.execute({ action: 'update', name: 'old', renameTo: 'new' });
   assert.equal(value.ok, true);
@@ -207,18 +216,8 @@ test('ssh_host: "update" forwards renameTo, reports the rename and warns about a
 test('ssh_host: "update" without renameTo does not invent a rename', async () => {
   const { byName, fake } = toolsFor();
   const tool = byName.get('ssh_host');
-  fake.service.updateServer = async (input) => ({
-    name: String(input.name),
-    host: 'h',
-    port: 22,
-    user: 'u',
-    auth: 'password',
-    privateKeyPath: '',
-    note: '',
-    defaultRemoteDir: '',
-    passwordConfigured: false,
-    updatedAt: '',
-  });
+  fake.service.updateServer = async (input) =>
+    profileView({ name: String(input.name), host: 'h', user: 'u', passwordConfigured: false, updatedAt: '' });
   const value = await tool.execute({ action: 'update', name: 'live', note: 'n' });
   assert.equal(value.ok, true);
   assert.doesNotMatch(value.summary, /重命名/);

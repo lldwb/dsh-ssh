@@ -24,11 +24,17 @@ export function profileView(overrides = {}) {
     port: 22,
     user: 'root',
     auth: 'password',
+    starred: false,
     privateKeyPath: '',
     note: '',
     defaultRemoteDir: '',
     passwordConfigured: true,
     updatedAt: '2026-10-21T00:00:00.000Z',
+    lastCheckAt: '',
+    lastOkAt: '',
+    failureSince: '',
+    failureDays: -1,
+    lastError: '',
     ...overrides,
   };
 }
@@ -200,6 +206,10 @@ export function fakeService(options = {}) {
     async setPassphrase(name) {
       calls.push(`setPassphrase:${name}`);
       return profileView({ name, auth: 'key', passwordConfigured: false });
+    },
+    async starServer(name, starred) {
+      calls.push(`starServer:${name}:${starred === true}`);
+      return profileView({ name, starred: starred === true });
     },
     async testServer(name) {
       calls.push(`testServer:${name}`);

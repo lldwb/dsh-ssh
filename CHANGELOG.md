@@ -4,6 +4,49 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/0.0.1/)，版本号遵循 `dsh-plugin-devkit` `conventions.md` §2 的档位编码（补丁 / 功能改造 / 整体变化）。
 
+## 0.8.0 — 2026-12-07
+
+### 新增：服务器标星 + 未标星服务器的定期健康检查与失效清理
+
+**需求**：档案列表里给服务器标星；只对未标星的做定期连接检查；未标星服务器连续 n 天连不上就
+自动删除，n 可配置。
+
+**规则（README「星标与失效清理」一节有完整表）**：
+
+- 标星持久化在 `servers.json` 的 `starred` 字段（默认 false）。标星的服务器**不参与探测、也不会被
+  自动删除**；`ssh_host action="star"`（`starred` 默认 true）与设置页每行的 ★/☆ 都能切换。
+- 探测间隔 `staleCheckHours`：默认 **6 小时**，范围 **0–168**，`0` 关闭探测；每轮结束后按当前值
+  重新排期，改设置下一轮生效；插件加载 60 秒后跑第一轮。
+- 删除阈值 `staleDeleteDays`：默认 **30 天**，范围 **0–365**，`0` = 只记录不删除。
+- **n 的起算点**：最近一次成功连接之后的**第一次失败**；任何一次成功都清零，改名/重启不清零
+  （健康簿随档案迁移）。
+- **失败判定**：建立一条已认证的 SSH 连接失败（不可达/超时/认证失败/主机键被拒）；探测不跑远端
+  命令，所以「能连上但 shell 坏」不算失败。按**连续失败段**计，单次抖动不删。
+- **删除安全**：后台不弹确认；删除前把完整档案追加到 `<DSH_HOME>/dsh-ssh/removed-servers.jsonl`
+  （`removedAt` + 原因 + profile，不含密码）；Host 日志记录每轮汇总与每次自动删除；工具
+  `list`/`show` 与设置页都展示星标与失效状态。密码不会被删（凭据在凭据库里），按备份重新
+  `add` 同名服务器即可复用原密码。
+- **数据分离**：健康状态存 `<DSH_HOME>/dsh-ssh/health.json`，不与 `servers.json` 共用文件，
+  探测轮次不会覆盖用户刚编辑的档案。
+
+**实现**：`lib/stale.mjs`（健康簿读写 + `recordProbe` / `failureDays` / `isDeleteCandidate` 纯规则）、
+`lib/stale-watch.mjs`（单定时器链、unref、dispose、防重叠、异常不外抛）、`lib/service.mjs`
+（`starServer` / `staleRound` / 改名与删除时的健康簿迁移 / 删除备份）、`index.js`（两个 Config
+字段 + watcher 启动 + `profiles.star` RPC）、`lib/tools.mjs`（`star` 动作、`starred` 参数、列表星列
+与失效提示）、`client.js`（★ 按钮、失效提示、两个配置字段与 i18n）。
+
+### 验证
+
+- 离线：`node --test` **324 例全绿**。新增 `test/stale.test.mjs` 13 例覆盖：默认/边界、失败段
+  起算与清零、`failureDays`/`isDeleteCandidate` 边界、`0` 关闭两种行为、星标不被探测、
+  30 天阈值前后、备份写入、改名保留失败段、watcher 只跑一轮且 dispose 后不再跑。
+- UI 沙箱（`devkit_ui_open`，真实 Loader + 浏览器）：添加 `one`/`two` → 点 `one` 的 ☆ 变 ★ 且出现
+  「已标星」提示、`servers.json` 落盘 `starred: true` → 取消标星恢复 `false` → 两个新配置字段渲染
+  默认值 6/30，改成 12/7 保存后 profile patch 落盘 `staleCheckHours: 12`、`staleDeleteDays: 7`。
+- 工具链路（headless 沙箱）：`ssh_host add keep` / `add throwaway` / `star keep` / `list` / `show keep`，
+  list 出现 `★` 行与「健康检查：每 6 小时…连续连不上 30 天自动删除…标星不检查也不删除」说明，
+  show 显示「星标：★ 已标星」「健康：尚未检查」。
+
 ## 0.7.2 — 2026-12-07
 
 ### 新增：服务器可以改名（设置页「编辑服务器」+ `ssh_host action="update" renameTo`）

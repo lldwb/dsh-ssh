@@ -156,6 +156,7 @@ npm install
 | `action` | `list` \| `show` \| `add` \| `update` \| `remove` \| `password` \| `test` | 否 | `list` | 要做什么 |
 | `name` | string | 除 `list` 外都必填 | — | 服务器名：字母/数字开头，允许 `.` `_` `-`，最长 64 字符；`update` 时它是**定位**用的旧名 |
 | `renameTo` | string | 否 | — | `update` 专用：把服务器改成这个新名字（已保存的密码/口令随档案保留，不需要重新输入） |
+| `starred` | boolean | 否 | `true` | `star` 专用：`true` 标星（保留、跳过健康检查），`false` 取消标星 |
 | `host` | string | `add` 必填；`update` 可省 | — | 主机名或 IP |
 | `port` | number | 否 | `22` | 1–65535 |
 | `user` | string | `add` 必填；`update` 可省 | — | 登录用户 |
@@ -174,6 +175,7 @@ npm install
 | `show` | 显示一台服务器的详情 |
 | `add` | 新建服务器；名字已存在会报错，要求改用 `update` |
 | `update` | 修改已有服务器的字段（只改传入的字段；`name` 定位旧档案；带 `renameTo` 时改名） |
+| `star` | 标星 / 取消标星（`starred`，默认 `true`）：标星的服务器不参与健康检查、不会被自动删除 |
 | `remove` | 删除服务器档案（不会清理凭据库里对应的密码引用） |
 | `password` | 写入 / 替换登录密码（仅 `auth="password"` 的服务器） |
 | `test` | 连接并执行探测命令，返回主机名 / 内核 / 运行时长 / 延迟 |
@@ -386,6 +388,8 @@ ssh_download host="gpu" remotePath="runs/best.pt" localPath="D:\\runs\\best.pt"
 | `defaultHost` | `""` | — | 工具没传 `host` 时默认用哪台服务器；空串表示必须显式指定 | 下一次工具调用 |
 | `maxOutputBytes` | `65536` | 1024–1048576 | `ssh_exec` 的单流输出上限，也是 `ssh_job log` 的默认 `maxBytes` | 下一次工具调用 |
 | `connectTimeoutMs` | `15000` | 1000–120000 | 建立 SSH 连接的超时 | 下一次连接（每次连接前从配置同步到连接池） |
+| `staleCheckHours` | `6` | 0–168 | 未标星服务器的健康探测间隔（小时）。`0` = 不探测；标星服务器完全不参与 | 下一轮（每轮结束后按当前值重新排期） |
+| `staleDeleteDays` | `30` | 0–365 | 未标星服务器连续连不上多少天后自动删除档案。`0` = 只记录不删除；删除前写备份 | 下一轮 |
 | `hostKeyPolicy` | `accept-new` | off / accept-new / strict | 主机键校验策略：`accept-new` = 未知主机写进 `known_hosts` 后放行、已知主机换键则拒绝；`strict` = 未知主机也拒绝；`off` = 不校验 | 下一次连接 |
 | `knownHostsFile` | `""` | — | `known_hosts` 路径；留空 = `~/.ssh/known_hosts`（与 OpenSSH 共用） | 下一次连接 |
 | `downloadBackend` | `auto` | auto/curl/fetch | 本机下载用什么：`auto` = 有 curl 用 curl（可走系统代理），否则 fetch；`fetch` 强制内置下载器 | 下一次本机下载 |
@@ -410,6 +414,8 @@ ssh_download host="gpu" remotePath="runs/best.pt" localPath="D:\\runs\\best.pt"
     defaultHost: gpu
     maxOutputBytes: 131072
     connectTimeoutMs: 30000
+    staleCheckHours: 6
+    staleDeleteDays: 30
     preferLocalRelay: true
     onDemand: true
     remoteDesktop: true
@@ -419,7 +425,40 @@ ssh_download host="gpu" remotePath="runs/best.pt" localPath="D:\\runs\\best.pt"
     remoteDesktopIndicator: false
 ```
 
-改完在「设置 → 插件」里把本插件禁用再启用（或重启 dsh），让 Loader 重新读取 patch。前四个字段与三个 `remoteDesktop*` 运行参数都是 volatile：配置一旦读入，之后的工具调用 / 连接立即使用新值（`connectTimeoutMs` 在每次连接前同步到连接池），不需要为了改值再重载。`preferLocalRelay` 也可以在设置页的「默认行为」区直接开关。**`onDemand`、`remoteDesktop`、`remoteDesktopControlDir`、`remoteDesktopIndicator` 例外**：它们决定的是「注册什么 / 安装什么」，只在插件加载时读一次。
+改完在「设置 → 插件」里把本插件禁用再启用（或重启 dsh），让 Loader 重新读取 patch。`defaultHost` / `maxOutputBytes` / `connectTimeoutMs` / `staleCheckHours` / `staleDeleteDays` 以及三个 `remoteDesktop*` 运行参数都是 volatile：配置一旦读入，之后的工具调用 / 连接 / 健康检查轮次立即使用新值（`connectTimeoutMs` 在每次连接前同步到连接池，健康检查间隔在每轮结束时重读），不需要为了改值再重载。`preferLocalRelay` 也可以在设置页的「默认行为」区直接开关。**`onDemand`、`remoteDesktop`、`remoteDesktopControlDir`、`remoteDesktopIndicator` 例外**：它们决定的是「注册什么 / 安装什么」，只在插件加载时读一次。
+
+## 星标与失效清理
+
+服务器档案会越攒越多。「要留的标星，其余交给定期健康检查」：只对**未标星**的服务器定期探测连接，连续连不上的会被自动清理；标星的既不检查，也不会因为连不上被删除。
+
+### 规则
+
+| 项 | 规则 |
+|---|---|
+| 检查范围 | **只探测未标星的服务器**。标星的完全不参与：不检查、不会被自动删除（设置页 ★，或 `ssh_host action="star"`） |
+| 检查频率 | `staleCheckHours`，默认 **6 小时**，可设 **0–168**（`0` = 关闭探测）。每轮结束后按当前配置重新排期，改设置从**下一轮**开始生效；插件加载后先等 60 秒再跑第一轮（不拖慢启动） |
+| n（删除阈值） | `staleDeleteDays`，默认 **30 天**，可设 **0–365**（`0` = 只记录、永不删除） |
+| n 从何时起算 | **最近一次成功连接之后的第一次失败**。期间任何一次成功都清零重算；改名、插件重启都不清零（健康簿随档案迁移） |
+| 什么算连接失败 | **建立一条已认证的 SSH 连接失败**（不可达 / 超时 / 认证失败 / 主机键被拒）。探测不跑远端命令，所以「能连上但 shell 坏」不算失败 |
+| 单次还是连续 | **连续失败**：一个失败连续段（这段里没有任何一次成功）满 n 天才删。单次抖动不会删 |
+| 删除前确认/备份 | 后台无法弹确认框，所以**默认带备份**：删除前把完整档案追加到 `<DSH_HOME>/dsh-ssh/removed-servers.jsonl`（`removedAt`、原因、profile；不含密码）。不想自动删就把 `staleDeleteDays` 设 `0` |
+| 日志/通知 | 每轮写 Host 日志：探测汇总，以及每次自动删除（带备份路径）。`ssh_host list` 的「星」列 / 失效提示与 `ssh_host show` 的星标、健康段，以及设置页每行的「自…起连不上（N 天）· 最近错误」都能看到状态 |
+| 新加的服务器 | 下一轮被探测；首次失败才开始计时，所以刚加的机器不会立刻进入删除倒计时 |
+
+### 数据与恢复
+
+- 健康状态在 `<DSH_HOME>/dsh-ssh/health.json`，与 `servers.json` 分开：探测每轮只写健康簿，不会和用户/设置页的编辑互相覆盖。
+- 自动删除**不删密码**：密码在凭据库，档案里只有凭据引用。恢复方式是按 `removed-servers.jsonl` 里的 profile 重新 `ssh_host action="add"`（同名服务器会复用原来的密码）。
+- 审计入口：Host 日志里的 `dsh-ssh: 自动删除连续 N 天无法连接的未标星服务器 …`，以及 `removed-servers.jsonl`。
+
+### 常用操作
+
+```text
+ssh_host action="star"  name="gpu"                    # 标星：长期保留，跳过检查
+ssh_host action="star"  name="temp" starred=false     # 取消标星：重新参与检查
+ssh_host action="list"                                # 星列 + 谁正在失效
+ssh_host action="show"  name="gpu"                    # 星标 + 健康详情
+```
 
 ## 服务器档案与密码存储
 
@@ -485,6 +524,8 @@ ssh_download host="gpu" remotePath="runs/best.pt" localPath="D:\\runs\\best.pt"
 
 - 查看已保存的服务器列表（地址、用户、认证方式、密码是否已配置）；
 - 添加 / 编辑 / 删除服务器；**编辑时可以改名称**（改名只换 agent 使用的名字，已保存的密码继续可用，等价于 `ssh_host action="update" renameTo="…"`）；
+- 每行的 **★ / ☆** 按钮：标星 / 取消标星（等价于 `ssh_host action="star"`）。标星的服务器不参与定期健康检查、不会被自动删除；
+- 「默认行为」里的「健康检查间隔（小时）」与「连不上多少天后自动删除」：对应 `staleCheckHours` / `staleDeleteDays`，保存后下一轮开始生效；
 - 输入或替换登录密码、私钥口令（**只写不读**：页面只显示「已配置 / 未配置」，不会回显密码）；
 - 「测试连接」按钮：等价于 `ssh_host action="test"`，返回主机名 / 内核 / 运行时长 / 延迟；
 - 「默认行为」区的「优先本地下载后上传」开关：对应 `preferLocalRelay`；**开启**（默认）= 先在运行 dsh 的这台机器下载，再经 SFTP 上传到服务器（适合服务器外网慢或受限）；**关闭** = 让服务器自己用 `curl`/`wget` 取（适合服务器带宽好、文件大）。

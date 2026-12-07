@@ -29,6 +29,7 @@ import {
   renameProfile,
   resolveDshHome,
   serversFilePath,
+  setStarred,
   upsertProfile,
   writeStore,
 } from '../lib/profiles.mjs';
@@ -410,6 +411,37 @@ test('renameProfile rejects a missing source, a taken target and bad names', () 
   assert.throws(() => renameProfile(store, { name: 'one' }, LATER), /`name`/);
   assert.throws(() => renameProfile(store, null, LATER), /must be an object/);
   assert.deepEqual(Object.keys(store.servers).sort(), ['one', 'two'], 'a rejected rename must not touch the store');
+});
+
+// ──────────────────────────────── starred flag ────────────────────────────────
+
+test('profiles are unstarred by default and setStarred flips the persisted flag', () => {
+  const created = upsertProfile(emptyStore(), { name: 'a', host: 'h', user: 'u' }, NOW);
+  assert.equal(created.profile.starred, false);
+
+  const starred = setStarred(created.store, 'a', true, LATER);
+  assert.equal(starred.profile.starred, true);
+  assert.equal(starred.previous, false);
+  assert.equal(starred.store.servers.a.starred, true);
+  assert.equal(starred.profile.host, 'h', 'other fields are untouched');
+  assert.equal(starred.profile.createdAt, NOW());
+  assert.equal(starred.profile.updatedAt, LATER());
+  assert.equal(created.store.servers.a.starred, false, 'the input store must not be mutated');
+
+  const unstarred = setStarred(starred.store, 'a', false, LATER);
+  assert.equal(unstarred.profile.starred, false);
+  assert.equal(unstarred.previous, true);
+  assert.throws(() => setStarred(created.store, 'missing', true, LATER), /no server named/);
+  assert.throws(() => setStarred(created.store, 'bad/name', true, LATER), /invalid server name/);
+});
+
+test('starred survives updates and renames', () => {
+  const created = upsertProfile(emptyStore(), { name: 'a', host: 'h', user: 'u' }, NOW);
+  const starred = setStarred(created.store, 'a', true, NOW).store;
+  const updated = upsertProfile(starred, { name: 'a', note: 'n' }, LATER);
+  assert.equal(updated.profile.starred, true, 'an update that does not mention starred keeps it');
+  const renamed = renameProfile(starred, { name: 'a', renameTo: 'b' }, LATER);
+  assert.equal(renamed.profile.starred, true, 'a rename keeps the star');
 });
 
 // ─────────────────────────────── removeProfile ────────────────────────────────
