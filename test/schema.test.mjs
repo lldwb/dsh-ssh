@@ -175,6 +175,66 @@ test('ssh_host: a thrown service error becomes ok:false with the message', async
   assert.deepEqual(violationsOf(tool, value), []);
 });
 
+test('ssh_host: "update" forwards renameTo, reports the rename and warns about a stale defaultHost', async () => {
+  const { byName, fake } = toolsFor({}, { defaultHost: 'old' });
+  const tool = byName.get('ssh_host');
+  fake.service.updateServer = async (input) => {
+    fake.calls.push(`updateServer:${input.name}:${input.renameTo ?? ''}`);
+    return {
+      name: String(input.renameTo ?? input.name),
+      host: 'h',
+      port: 22,
+      user: 'u',
+      auth: 'password',
+      privateKeyPath: '',
+      note: '',
+      defaultRemoteDir: '',
+      passwordConfigured: false,
+      updatedAt: '',
+    };
+  };
+  const value = await tool.execute({ action: 'update', name: 'old', renameTo: 'new' });
+  assert.equal(value.ok, true);
+  assert.ok(fake.calls.includes('updateServer:old:new'), 'renameTo must reach the service');
+  assert.equal(value.profile.name, 'new');
+  assert.match(value.summary, /重命名/);
+  // The plugin never rewrites Loader config, so a defaultHost pointing at the old
+  // name must be called out instead of silently left broken.
+  assert.match(value.summary, /默认服务器/);
+  assert.deepEqual(violationsOf(tool, value), []);
+});
+
+test('ssh_host: "update" without renameTo does not invent a rename', async () => {
+  const { byName, fake } = toolsFor();
+  const tool = byName.get('ssh_host');
+  fake.service.updateServer = async (input) => ({
+    name: String(input.name),
+    host: 'h',
+    port: 22,
+    user: 'u',
+    auth: 'password',
+    privateKeyPath: '',
+    note: '',
+    defaultRemoteDir: '',
+    passwordConfigured: false,
+    updatedAt: '',
+  });
+  const value = await tool.execute({ action: 'update', name: 'live', note: 'n' });
+  assert.equal(value.ok, true);
+  assert.doesNotMatch(value.summary, /重命名/);
+  assert.deepEqual(violationsOf(tool, value), []);
+});
+
+test('ssh_host: renameTo on "add" is a readable failure and never calls addServer', async () => {
+  const { byName, fake } = toolsFor();
+  const tool = byName.get('ssh_host');
+  const value = await tool.execute({ action: 'add', name: 'x', renameTo: 'y', host: 'h', user: 'u' });
+  assert.equal(value.ok, false);
+  assert.match(value.summary, /renameTo/);
+  assert.equal(fake.calls.some((call) => call.startsWith('addServer:')), false);
+  assert.deepEqual(violationsOf(tool, value), []);
+});
+
 // ───────────────────────────── ssh_exec return values ────────────────────────
 
 test('ssh_exec: success and non-zero exit both satisfy the output schema', async () => {

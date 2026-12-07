@@ -57,6 +57,7 @@ window.__ModuleLoader__.load({
 
       name: 'Name',
       nameHint: 'Letters, digits, dot, underscore and dash; this is what the agent uses to pick the server.',
+      nameEditHint: 'Renaming only changes the label the agent uses; the stored password keeps working.',
       host: 'Host',
       port: 'Port',
       user: 'User',
@@ -91,6 +92,7 @@ window.__ModuleLoader__.load({
 
       added: 'Server added.',
       updated: 'Server updated.',
+      renamed: 'Server renamed.',
       removed: 'Server deleted.',
       passwordStored: 'Password stored.',
 
@@ -117,6 +119,7 @@ window.__ModuleLoader__.load({
 
       nameRequired: 'A name is required.',
       nameInvalid: 'Use letters, digits, dot, underscore or dash (must start with a letter or digit, at most 64 characters).',
+      nameTaken: 'Another server already uses this name.',
       hostRequired: 'A host is required.',
       userRequired: 'A user is required.',
       portInvalid: 'The port must be an integer between 1 and 65535.',
@@ -152,6 +155,7 @@ window.__ModuleLoader__.load({
 
       name: '名称',
       nameHint: '字母、数字、点、下划线、短横线；agent 用它来选择服务器。',
+      nameEditHint: '改名只影响 agent 使用的名字；已保存的密码会保留。',
       host: '主机',
       port: '端口',
       user: '用户名',
@@ -186,6 +190,7 @@ window.__ModuleLoader__.load({
 
       added: '服务器已添加。',
       updated: '服务器已更新。',
+      renamed: '服务器已重命名。',
       removed: '服务器已删除。',
       passwordStored: '密码已保存。',
 
@@ -212,6 +217,7 @@ window.__ModuleLoader__.load({
 
       nameRequired: '必须填写名称。',
       nameInvalid: '只能使用字母、数字、点、下划线或短横线（必须以字母或数字开头，最多 64 个字符）。',
+      nameTaken: '已有服务器使用这个名称。',
       hostRequired: '必须填写主机。',
       userRequired: '必须填写用户名。',
       portInvalid: '端口必须是 1 到 65535 之间的整数。',
@@ -749,6 +755,9 @@ window.__ModuleLoader__.load({
     /**
      * 草稿 → `profiles.add` / `profiles.update` 的 payload。
      *
+     * 编辑时 `name` 仍是**原名**（Host 用它定位 profile），改过的名字放进
+     * `renameTo`；这样改名不会被误当成「找不到服务器」。
+     *
      * 空密码不放进 payload：Host 对 `password` 的处理是「非空才写入」，传空串会
      * 走一遍「不能为空」的校验分支，编辑时也会把已有密码当成要改。
      *
@@ -756,9 +765,10 @@ window.__ModuleLoader__.load({
      * @returns {Record<string, any>} payload。
      */
     function buildProfilePayload(draft) {
+      const editing = draft.mode === 'edit';
       /** @type {Record<string, any>} */
       const payload = {
-        name: draft.name.trim(),
+        name: editing ? String(draft.originalName ?? '').trim() : draft.name.trim(),
         host: draft.host.trim(),
         port: Number.parseInt(draft.port, 10),
         user: draft.user.trim(),
@@ -766,6 +776,10 @@ window.__ModuleLoader__.load({
         note: draft.note,
         defaultRemoteDir: draft.defaultRemoteDir.trim()
       };
+      if (editing) {
+        const next = draft.name.trim();
+        if (next !== payload.name) payload.renameTo = next;
+      }
       if (draft.auth === 'key') {
         payload.privateKeyPath = draft.privateKeyPath.trim();
         if (draft.passphrase !== '') payload.passphrase = draft.passphrase;
@@ -1040,11 +1054,11 @@ window.__ModuleLoader__.load({
         jsx(TextRow, {
           id: 'dsh-ssh-draft-name',
           label: t('name'),
-          hint: t('nameHint'),
+          hint: editing ? t('nameEditHint') : t('nameHint'),
           value: draft.name,
-          // 编辑时名称只读：Host 的 update 用 name 定位 profile，改名会变成「找不到」
-          // 而不是「重命名」，界面上留一个可改的名字只会制造困惑。
-          disabled: editing || busy,
+          // 编辑时名称可改：保存走 `profiles.update` 的 `renameTo`，Host 换 store 的 key
+          // 并保留已持久化的凭据引用，所以已保存的密码不会因为改名丢失。
+          disabled: busy,
           onChange: (value) => {
             props.page.draftField('name', value);
           }
@@ -1546,6 +1560,8 @@ window.__ModuleLoader__.load({
       return {
         mode: 'add',
         name: '',
+        // 编辑时记住原来的名字：提交用它定位 profile，改过的名字放进 `renameTo`。
+        originalName: '',
         host: '',
         port: '22',
         user: '',
@@ -1740,6 +1756,7 @@ window.__ModuleLoader__.load({
         this.draft = {
           mode: 'edit',
           name: profile.name,
+          originalName: profile.name,
           host: profile.host,
           port: String(profile.port),
           user: profile.user,
@@ -1785,6 +1802,12 @@ window.__ModuleLoader__.load({
         const name = draft.name.trim();
         if (name === '') return this.t('nameRequired');
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) return this.t('nameInvalid');
+        if (draft.mode === 'edit') {
+          const original = String(draft.originalName ?? '').trim();
+          if (name !== original && this.profiles.some((profile) => profile.name === name)) {
+            return this.t('nameTaken');
+          }
+        }
         if (draft.host.trim() === '') return this.t('hostRequired');
         if (draft.user.trim() === '') return this.t('userRequired');
         const port = Number.parseInt(draft.port, 10);
@@ -1813,7 +1836,7 @@ window.__ModuleLoader__.load({
             if (!this.disposed) this.message = { tone: 'success', text: this.t('added') };
           } else {
             await this.call('profiles.update', payload);
-            if (!this.disposed) this.message = { tone: 'success', text: this.t('updated') };
+            if (!this.disposed) this.message = { tone: 'success', text: this.t(payload.renameTo === undefined ? 'updated' : 'renamed') };
           }
           if (this.disposed) return;
           this.draft = null;
@@ -1933,7 +1956,7 @@ window.__ModuleLoader__.load({
           delete rows[name];
           this.rows = rows;
           // 正在编辑被删掉的那台时收起草稿，否则保存会报「找不到服务器」。
-          if (this.draft !== null && this.draft.mode === 'edit' && this.draft.name === name) this.draft = null;
+          if (this.draft !== null && this.draft.mode === 'edit' && (this.draft.name === name || this.draft.originalName === name)) this.draft = null;
           this.message = { tone: 'success', text: this.t('removed') };
           await this.load();
         } catch (error) {

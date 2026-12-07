@@ -4,6 +4,41 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/0.0.1/)，版本号遵循 `dsh-plugin-devkit` `conventions.md` §2 的档位编码（补丁 / 功能改造 / 整体变化）。
 
+## 0.7.2 — 2026-12-07
+
+### 新增：服务器可以改名（设置页「编辑服务器」+ `ssh_host action="update" renameTo`）
+
+**问题**：设置页编辑表单里的「名称」输入框是**只读**的（`disabled`），`ssh_host action="update"` 也
+只能改字段、不能改名。但实际使用中名字就是 agent 选服务器的唯一凭据，起错名字后只能删掉重建（还要
+重新输密码）。
+
+**现在**：
+
+- 设置页「编辑服务器」时名称**可编辑**；保存走 `profiles.update` 的 `renameTo`，成功后列表刷新并
+  提示「服务器已重命名」；改成已有名字会被客户端先拦下（`已有服务器使用这个名称`）。
+- `ssh_host action="update"` 新增 `renameTo` 参数：`name` 定位旧档案、`renameTo` 给新名字。
+- 数据层新增 `renameProfile(store, input, now)`：换 `servers` 的键，其余字段（含 `createdAt`、
+  `passwordRef` / `passphraseRef`）全部保留。**凭据引用是持久化字段、不按名字推导**，所以已保存的
+  密码/口令跟着档案走，改名后直接可用，不需要重新输入密码；连接池按名字缓存，改名时断开旧名字的
+  连接。
+- 校验：目标名已被占用、非法名字、旧名不存在都给出可读错误；`renameTo` 用在 `add` 上会被拒绝
+  （新增时直接用 `name` 起名即可）。
+- 配置里的 `defaultHost` 不自动改写（那是 Loader 配置）：工具在旧名等于默认服务器时提示去改，
+  设置页的「默认服务器」下拉会把不存在的旧名标出来。
+
+### 验证
+
+- 离线：`node --test` **308 例全通过**（新增 `renameProfile` 4 例：换键/保留凭据与时间戳/同名为
+  普通更新/缺源名·重名·非法名拒绝；新增 3 例工具行为：`renameTo` 透传到 service、`add` 拒绝
+  `renameTo`、`defaultHost` 陈旧时提示）。
+- UI 沙箱（`devkit_ui_open`，真实 Loader + 浏览器）：添加 `demo-old` → 编辑改名 `demo-new`
+  （名称框 `disabled:false`、成功提示「服务器已重命名」、旧名消失）→ 设置密码 → 再改名
+  `demo-final`：`servers.json` 只剩 `demo-final` 一个键，`passwordRef` 仍是
+  `DSH_SSH_DEMO_OLD_PASSWORD`（创建时生成、两次改名均未变），界面仍显示「已配置密码」；
+  改成已有名字 `other` 时被拦下且表单未提交。
+- 工具链路（headless 沙箱）：`ssh_host add demo-old` → `ssh_host update name="demo-old"
+  renameTo="demo-new"` → `show demo-new` → `list`，返回与列表都只剩 `demo-new`。
+
 ## 0.7.1 — 2026-12-07
 
 ### 修复：Windows `ssh_job` 被计划任务的 BelowNormal 默认优先级「饿死」

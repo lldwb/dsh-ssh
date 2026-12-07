@@ -26,6 +26,7 @@ import {
   passphraseRefFor,
   readStore,
   removeProfile,
+  renameProfile,
   resolveDshHome,
   serversFilePath,
   upsertProfile,
@@ -352,6 +353,63 @@ test('upsertProfile propagates validation errors without touching the store', ()
   const store = emptyStore();
   assert.throws(() => upsertProfile(store, { name: 'bad name', host: 'h', user: 'u' }, NOW), /invalid server name/);
   assert.deepEqual(store, emptyStore());
+});
+
+// ─────────────────────────────── renameProfile ────────────────────────────────
+
+test('renameProfile moves the store key and keeps credentials, timestamps and fields', () => {
+  const created = upsertProfile(
+    emptyStore(),
+    { name: 'old', host: '10.0.0.1', user: 'root', port: 2222, note: 'keep me', defaultRemoteDir: '/data' },
+    NOW,
+  );
+  const result = renameProfile(created.store, { name: 'old', renameTo: 'new' }, LATER);
+  assert.equal(result.renamed, true);
+  assert.equal(result.from, 'old');
+  assert.equal(result.profile.name, 'new');
+  // The key moved; nothing is left behind under the old name.
+  assert.equal(result.store.servers.old, undefined);
+  assert.equal(result.store.servers.new.name, 'new');
+  // Everything else survives, including the credential reference — that is what
+  // makes a rename safe for the stored password (it is not derived from the name).
+  assert.equal(result.profile.host, '10.0.0.1');
+  assert.equal(result.profile.user, 'root');
+  assert.equal(result.profile.port, 2222);
+  assert.equal(result.profile.note, 'keep me');
+  assert.equal(result.profile.defaultRemoteDir, '/data');
+  assert.equal(result.profile.passwordRef, created.profile.passwordRef);
+  assert.equal(result.profile.createdAt, NOW());
+  assert.equal(result.profile.updatedAt, LATER());
+  // The input store is never mutated.
+  assert.equal(created.store.servers.new, undefined);
+});
+
+test('renameProfile applies the other supplied fields and validates them', () => {
+  const created = upsertProfile(emptyStore(), { name: 'a', host: 'h1', user: 'u' }, NOW);
+  const renamed = renameProfile(created.store, { name: 'a', renameTo: 'b', host: ' h2 ', note: 'n' }, LATER);
+  assert.equal(renamed.profile.host, 'h2');
+  assert.equal(renamed.profile.note, 'n');
+  assert.throws(() => renameProfile(created.store, { name: 'a', renameTo: 'c', port: 0 }, LATER), /`port`/);
+});
+
+test('renameProfile to the current name is a plain update', () => {
+  const created = upsertProfile(emptyStore(), { name: 'same', host: 'h', user: 'u' }, NOW);
+  const result = renameProfile(created.store, { name: 'same', renameTo: 'same', note: 'n2' }, LATER);
+  assert.equal(result.renamed, false);
+  assert.equal(result.profile.name, 'same');
+  assert.equal(result.profile.note, 'n2');
+  assert.equal(result.profile.createdAt, NOW());
+});
+
+test('renameProfile rejects a missing source, a taken target and bad names', () => {
+  const base = upsertProfile(emptyStore(), { name: 'one', host: 'h', user: 'u' }, NOW);
+  const store = upsertProfile(base.store, { name: 'two', host: 'h', user: 'u' }, NOW).store;
+  assert.throws(() => renameProfile(store, { name: 'missing', renameTo: 'x' }, LATER), /no server named/);
+  assert.throws(() => renameProfile(store, { name: 'one', renameTo: 'two' }, LATER), /already exists/);
+  assert.throws(() => renameProfile(store, { name: 'one', renameTo: 'bad name' }, LATER), /invalid server name/);
+  assert.throws(() => renameProfile(store, { name: 'one' }, LATER), /`name`/);
+  assert.throws(() => renameProfile(store, null, LATER), /must be an object/);
+  assert.deepEqual(Object.keys(store.servers).sort(), ['one', 'two'], 'a rejected rename must not touch the store');
 });
 
 // ─────────────────────────────── removeProfile ────────────────────────────────
