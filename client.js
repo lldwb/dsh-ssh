@@ -64,7 +64,6 @@ window.__ModuleLoader__.load({
       moveDown: 'Move down',
       pinServer: 'Pin to top',
       unpinServer: 'Unpin',
-      pinnedNote: '📌 Pinned: stays at the top of this list.',
       starredNote: '★ Starred: skipped by the periodic health check and never removed automatically.',
       staleRow: 'Unreachable since {when} ({days} days)',
       staleRowLessThanDay: 'Unreachable since {when} (less than a day)',
@@ -177,7 +176,6 @@ window.__ModuleLoader__.load({
       moveDown: '下移',
       pinServer: '置顶',
       unpinServer: '取消置顶',
-      pinnedNote: '📌 已置顶：始终排在最前。',
       starredNote: '★ 已标星：不参与定期健康检查，也不会被自动删除。',
       staleRow: '自 {when} 起连不上（{days} 天）',
       staleRowLessThanDay: '自 {when} 起连不上（不到 1 天）',
@@ -563,6 +561,80 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /** 行内小图标按钮（置顶 / 标星 / 上移 / 下移）：无边框、紧凑，靠 hover 底色提示可点。 */
+    function iconButtonStyle(disabled, active) {
+      return {
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: '24px',
+        height: '24px',
+        padding: 0,
+        border: 'none',
+        borderRadius: '6px',
+        background: 'transparent',
+        color: active ? 'var(--dsw-alias-brand-primary, #ff5a1f)' : 'var(--dsw-alias-label-secondary, inherit)',
+        fontFamily: 'inherit',
+        fontSize: '13px',
+        lineHeight: 1,
+        opacity: disabled ? 0.25 : active ? 1 : 0.6,
+        cursor: disabled ? 'default' : 'pointer'
+      };
+    }
+
+    /**
+     * 一个图标按钮。hover 底色直接改 DOM style（内联样式没有 :hover 可用）。
+     *
+     * @param {{ key: string, label: string, glyph: string, active?: boolean, disabled?: boolean, onClick: () => void }} spec - 定义。
+     * @returns {any} 元素。
+     */
+    function iconButton(spec) {
+      return jsx(
+        'button',
+        {
+          type: 'button',
+          'aria-label': spec.label,
+          title: spec.label,
+          disabled: spec.disabled === true,
+          style: iconButtonStyle(spec.disabled === true, spec.active === true),
+          onMouseEnter: (event) => {
+            if (spec.disabled !== true) event.currentTarget.style.background = 'var(--dsw-alias-bg-layer-3, rgba(128, 128, 128, 0.12))';
+          },
+          onMouseLeave: (event) => {
+            event.currentTarget.style.background = 'transparent';
+          },
+          onClick: spec.onClick,
+          children: spec.glyph
+        },
+        spec.key
+      );
+    }
+
+    /**
+     * 置顶图标：Material 的 push_pin（单色实心，比 emoji 更贴主题；14px 下也认得出）。
+     *
+     * @param {boolean} active - 已置顶时用品牌色（颜色由 iconButtonStyle 决定）。
+     * @returns {any} 元素。
+     */
+    function pinGlyph(active) {
+      void active;
+      return jsx(
+        'svg',
+        {
+          width: 14,
+          height: 14,
+          viewBox: '0 0 24 24',
+          fill: 'currentColor',
+          'aria-hidden': 'true',
+          focusable: 'false',
+          children: jsx('path', {
+            d: 'M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z'
+          }, 'pin-path')
+        },
+        'pin-icon'
+      );
+    }
+
     /**
      * 一个状态徽标。用 `currentColor` 描边，所以只给文字色即可。
      *
@@ -855,7 +927,55 @@ window.__ModuleLoader__.load({
             jsx('span', { style: NAME_STYLE, children: profile.name }),
             jsx('span', { style: TARGET_STYLE, children: `${profile.user}@${profile.host}:${profile.port}` }),
             jsx(Badge, { text: authBadge }),
-            passwordBadge === null ? null : jsx(Badge, { text: passwordBadge.text, tone: passwordBadge.tone })
+            passwordBadge === null ? null : jsx(Badge, { text: passwordBadge.text, tone: passwordBadge.tone }),
+            // 顺序 / 置顶 / 标星收成标题行右侧的小图标：不占动作行、不抢主操作的位置。
+            jsxs(
+              'span',
+              {
+                style: { marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '2px' },
+                children: [
+                  iconButton({
+                    key: 'pin',
+                    label: profile.pinned === true ? t('unpinServer') : t('pinServer'),
+                    glyph: pinGlyph(profile.pinned === true),
+                    active: profile.pinned === true,
+                    disabled: rowDisabled,
+                    onClick: () => {
+                      props.page.togglePin(profile.name);
+                    }
+                  }),
+                  iconButton({
+                    key: 'star',
+                    label: profile.starred === true ? t('unstarServer') : t('starServer'),
+                    glyph: profile.starred === true ? '★' : '☆',
+                    active: profile.starred === true,
+                    disabled: rowDisabled,
+                    onClick: () => {
+                      props.page.toggleStar(profile.name);
+                    }
+                  }),
+                  iconButton({
+                    key: 'up',
+                    label: t('moveUp'),
+                    glyph: '↑',
+                    disabled: rowDisabled || props.canUp !== true,
+                    onClick: () => {
+                      props.page.moveProfile(profile.name, 'up');
+                    }
+                  }),
+                  iconButton({
+                    key: 'down',
+                    label: t('moveDown'),
+                    glyph: '↓',
+                    disabled: rowDisabled || props.canDown !== true,
+                    onClick: () => {
+                      props.page.moveProfile(profile.name, 'down');
+                    }
+                  })
+                ]
+              },
+              'controls'
+            )
           ]
         })
       ];
@@ -873,9 +993,6 @@ window.__ModuleLoader__.load({
       }
       // 星标与健康状态：标星的服务器不参与定期检查、不会被自动删除；未标星且正在失败的
       // 服务器明确写出「从什么时候起连不上」，别让用户以为它只是慢。
-      if (profile.pinned === true) {
-        children.push(jsx('p', { style: HINT_STYLE, children: t('pinnedNote') }, 'pinned'));
-      }
       if (profile.starred === true) {
         children.push(jsx('p', { style: HINT_STYLE, children: t('starredNote') }, 'starred'));
       } else if (typeof profile.failureSince === 'string' && profile.failureSince !== '') {
@@ -889,68 +1006,11 @@ window.__ModuleLoader__.load({
         children.push(jsx('p', { style: { ...HINT_STYLE, color: COLOR_ERROR }, children: `${base}${error}` }, 'stale'));
       }
 
-      // 动作按钮：星标 / 测试 / 设置密码 / 编辑 / 删除。删除是两段式（同一行里变成
-      // 「确认删除」+「保留」），不用 window.confirm —— 原生对话框在自动化验证里
-      // 会阻塞页面，也会在浏览器禁弹窗时静默失败。
+      // 动作按钮：测试 / 设置密码 / 编辑 / 删除（顺序、置顶、标星在标题行右侧的图标里）。
+      // 删除是两段式（同一行里变成「确认删除」+「保留」），不用 window.confirm —— 原生对话框
+      // 在自动化验证里会阻塞页面，也会在浏览器禁弹窗时静默失败。
       /** @type {any[]} */
       const buttons = [
-        // 排序：↑ / ↓ 在「置顶组 / 普通组」内部移动（跨组要靠置顶开关），所以组边界上禁用。
-        jsx(
-          'button',
-          {
-            type: 'button',
-            style: buttonStyle('secondary', rowDisabled || props.canUp !== true),
-            disabled: rowDisabled || props.canUp !== true,
-            title: t('moveUp'),
-            onClick: () => {
-              props.page.moveProfile(profile.name, 'up');
-            },
-            children: '↑'
-          },
-          'up'
-        ),
-        jsx(
-          'button',
-          {
-            type: 'button',
-            style: buttonStyle('secondary', rowDisabled || props.canDown !== true),
-            disabled: rowDisabled || props.canDown !== true,
-            title: t('moveDown'),
-            onClick: () => {
-              props.page.moveProfile(profile.name, 'down');
-            },
-            children: '↓'
-          },
-          'down'
-        ),
-        jsx(
-          'button',
-          {
-            type: 'button',
-            style: buttonStyle(profile.pinned === true ? 'primary' : 'secondary', rowDisabled),
-            disabled: rowDisabled,
-            title: profile.pinned === true ? t('unpinServer') : t('pinServer'),
-            onClick: () => {
-              props.page.togglePin(profile.name);
-            },
-            children: profile.pinned === true ? t('unpinServer') : t('pinServer')
-          },
-          'pin'
-        ),
-        jsx(
-          'button',
-          {
-            type: 'button',
-            style: buttonStyle(row.confirmRemove ? 'secondary' : 'primary', rowDisabled),
-            disabled: rowDisabled,
-            title: profile.starred === true ? t('unstarServer') : t('starServer'),
-            onClick: () => {
-              props.page.toggleStar(profile.name);
-            },
-            children: profile.starred === true ? '★' : '☆'
-          },
-          'star'
-        ),
         jsx(
           'button',
           {
