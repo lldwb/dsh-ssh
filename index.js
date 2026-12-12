@@ -17,15 +17,15 @@
  * standard mode as well as the creation mode. (Contrast `dsh-plugin-devkit`,
  * whose tools exist only inside the `cordis` preset.)
  *
- * ## On-demand: the tools appear after the skill is loaded (1.2.0)
+ * ## On-demand: the tools appear after the skill is loaded
  *
- * The six `ssh_*` schemas are ~20 000 characters, and connecting to a machine is a
- * situational capability: most turns never touch it. Since 1.2.0 the tools are
- * **not** in the model's tool table by default; loading the bundled `ssh-remote`
- * skill (via the `skill` tool, or `/ssh-remote`) makes them appear from the next
- * model step. `onDemand: false` in the row config restores the old always-on
- * behaviour, and modes without a `skill` tool (minimal) fail open and keep the
- * tools registered — see `createToolGate`.
+ * The eight `ssh_*` schemas are ~20 000 characters, and connecting to a machine is a
+ * situational capability: most turns never touch it. The tools are **not** in the
+ * model's tool table by default; loading the bundled `ssh-remote` skill (via the
+ * `skill` tool, or `/ssh-remote`) makes them appear from the next model step.
+ * `onDemand: false` in the row config restores the old always-on behaviour, and modes
+ * without a `skill` tool (minimal) fail open and keep the tools visible — see
+ * `lib/on-demand.mjs` (the layer included with `ctx.tools.include()`).
  *
  * ## Layering
  *
@@ -59,6 +59,7 @@ import { startStaleWatcher } from './lib/stale-watch.mjs';
 import { SKILL_DEFINITION, SKILL_NAME } from './lib/skill.mjs';
 import { buildTools, withConnectionLease } from './lib/tools.mjs';
 import { mountRpc } from './lib/rpc.mjs';
+import { createAgentToolView } from './lib/on-demand.mjs';
 import { desktopControlRegistered, locateDesktopControl } from './lib/desktop-control.mjs';
 import { createRemoteDesktop } from './lib/remote-desktop.mjs';
 import { REMOTE_DESKTOP_SKILL_DEFINITION, REMOTE_DESKTOP_SKILL_NAME } from './lib/skill-remote-desktop.mjs';
@@ -93,7 +94,7 @@ export const inject = ['tools'];
  * Bumped whenever the observable behaviour changes, so "did the running process
  * pick up my edit" is answerable from the output alone.
  */
-export const BUILD = '2026-12-07.5';
+export const BUILD = '2026-12-13.1';
 
 /**
  * Volatile fields are editable from the settings page; the rest is load-time
@@ -195,85 +196,54 @@ export function readOption(config, key, fallback) {
 }
 
 /**
- * Build an on-demand gate: one tool group stays out of the model's tool table
- * until **its own** skill has been loaded.
+ * Build one on-demand tool layer: a group of tools stays out of the model's tool
+ * table until **its own** skill has been loaded.
  *
- * Three sources all count as "activated":
- *  1. the model loaded `skillName` with the `skill` tool (observed via `tools/result`);
- *  2. the user invoked `/<skill-name>` (a `skill-invocation` user message);
- *  3. the session's request header already declares one of these tools — resume/fork
- *     drops the in-memory mark, and the header is what the model was actually shown.
+ * DSH 0.3.0-rc.1 removed `ctx.tools.register(def, { when })`, so this is no longer
+ * a per-step predicate: the group goes into a view included with
+ * `ctx.tools.include()`, and `lib/on-demand.mjs` recomputes which Agents see it on
+ * `agent/created`, on a successful `skill` load, on a slash invocation, and when
+ * the preset changes.
  *
- * **fail-open**: when the agent cannot see a `skill` tool at all (minimal mode),
- * the tools stay registered — that mode has no way to load the skill, so gating
- * would hide them forever. The test is `ctx.tools.get('skill', agent)` (the agent's
- * own visible set), *not* `ctx.get('skills')`: in the web composition the skills
- * service lives in the preset scope and a host-plane plugin cannot see it, which
- * would make the gate fail open permanently (i.e. no gating at all).
+ * Why the decision cannot live inside `get()`/`getAll()`: the runtime's
+ * `ToolsService.callRoot()` rejects a root registry (or a registry it includes)
+ * that reads `ctx.tools` while the read is in flight. Both the fail-open test
+ * (`ctx.tools.get('skill', agent)`) and the resume fallback (the session request
+ * header) need such reads, so they happen in the event callbacks only.
  *
  * `available` is an extra condition for a group with a runtime prerequisite (the
  * remote desktop component needs `dsh-desktop-control` enabled). It is evaluated
- * on every step, so disabling the prerequisite from the plugins page hides the
- * group immediately instead of at the next dsh restart.
+ * when a layer is (re)computed, and subscribing to `tools/change` recomputes every
+ * Agent when the prerequisite's registrations change.
  *
  * @param {any} ctx - the plugin context.
  * @param {{
  *   skillName: string,
- *   toolNames: string[],
+ *   tools: readonly { name: string }[],
  *   enabled: boolean,
  *   available?: () => boolean,
  * }} spec - the group's identity and switches.
- * @returns {((context: { agent?: any }) => boolean) | undefined} the `when` predicate.
+ * @returns {{
+ *   view: { get(name: string, scope?: any): any, getAll(scope?: any): any[] },
+ *   dispose: () => void,
+ * } | undefined} the view to include, or undefined for always-on registration.
  */
-function createSkillGate(ctx, spec) {
-  const { skillName, toolNames, enabled, available } = spec;
+function createSkillLayer(ctx, spec) {
+  const { skillName, tools, enabled, available } = spec;
   if (!enabled) return undefined;
-
-  /** Agents that already loaded this group's skill. */
-  const marked = new WeakSet();
-
-  ctx.on?.('tools/result', (exec, result) => {
-    if (exec?.agent === undefined || exec.name !== 'skill' || result?.isError === true) return;
-    const args = exec.arguments;
-    if (args !== null && typeof args === 'object' && args.name === skillName) marked.add(exec.agent);
-  });
-
-  ctx.on?.('session/event', (session, event) => {
-    if (event?.type !== 'user/message') return;
-    const source = event.data?.source;
-    if (source?.kind !== 'skill-invocation' || source.name !== skillName) return;
-    const agent = ctx.get?.('agents')?.get?.(session?.id);
-    if (agent?.session === session) marked.add(agent);
-  });
-
-  ctx.on?.('agent/disposed', ({ agent }) => marked.delete(agent));
-
-  return ({ agent }) => {
-    if (available !== undefined && available() !== true) return false;
-    if (agent === undefined) return true;
-    // No skill loader in this mode → do not gate (keep the tools registered).
-    if (ctx.tools?.get?.('skill', agent) === undefined) return true;
-    if (marked.has(agent)) return true;
-    try {
-      return agent.session?.requestHeader?.()?.tools?.some((tool) => toolNames.includes(tool.name)) === true;
-    } catch {
-      // A disposed session cannot answer; treat it as "not activated" rather than
-      // throwing inside the registry's per-step predicate.
-      return false;
-    }
-  };
+  return createAgentToolView(ctx, { skillName, tools, available });
 }
 
 /**
  * Backwards-compatible wrapper for the `ssh-remote` group.
  *
  * @param {any} ctx - the plugin context.
- * @param {string[]} toolNames - the six `ssh_*` tool names.
+ * @param {readonly { name: string }[]} tools - the eight `ssh_*` definitions.
  * @param {boolean} enabled - config switch; `false` returns undefined = always on.
- * @returns {((context: { agent?: any }) => boolean) | undefined} the `when` predicate.
+ * @returns {{ view: object, dispose: () => void } | undefined} the layer.
  */
-function createToolGate(ctx, toolNames, enabled) {
-  return createSkillGate(ctx, { skillName: SKILL_NAME, toolNames, enabled });
+function createToolGate(ctx, tools, enabled) {
+  return createSkillLayer(ctx, { skillName: SKILL_NAME, tools, enabled });
 }
 
 /**
@@ -326,23 +296,39 @@ export function apply(ctx, config) {
     'dsh-ssh: stale-server watcher',
   );
 
-  // On-demand gate: the six tools do not enter the model's tool table until the
+  // On-demand layer: the eight tools do not enter the model's tool table until the
   // `ssh-remote` skill is loaded (saves ~20 000 characters of schema per request).
-  // `onDemand: false`, or a mode whose agents cannot see a `skill` tool, makes the
-  // predicate constant-true — the old always-on behaviour.
-  const gate = createToolGate(ctx, definitions.map((definition) => definition.name), readOption(config, 'onDemand', true) !== false);
+  // `onDemand: false`, or a mode whose agents cannot see a `skill` tool, makes every
+  // Agent see the whole group — the old always-on behaviour.
+  const layer = createToolGate(ctx, definitions, readOption(config, 'onDemand', true) !== false);
 
-  for (const definition of definitions) {
-    const leased = withConnectionLease(definition, service);
+  if (layer !== undefined) {
     ctx.effect(
-      () => ctx.tools.register(leased, gate === undefined ? {} : { when: gate }),
-      `dsh-ssh: tool ${definition.name}`,
+      () => {
+        const off = ctx.tools.include(layer.view);
+        return () => {
+          try {
+            off?.();
+          } finally {
+            layer.dispose();
+          }
+        };
+      },
+      'dsh-ssh: on-demand tool layer ssh-remote',
     );
+  } else {
+    for (const definition of definitions) {
+      const leased = withConnectionLease(definition, service);
+      ctx.effect(
+        () => ctx.tools.register(leased),
+        `dsh-ssh: tool ${definition.name}`,
+      );
+    }
   }
 
   // The manual for those tools — and the trigger that makes them appear. The
   // `skills` service is optional: without it the agents have no `skill` tool, the
-  // gate above fails open, and the tools simply stay registered without a manual.
+  // layer above fails open, and the tools simply stay visible without a manual.
   ctx.inject(['skills'], (scoped) => {
     scoped.effect(() => scoped.skills.register(SKILL_DEFINITION), 'dsh-ssh: skill ssh-remote');
   });
@@ -350,8 +336,9 @@ export function apply(ctx, config) {
   // ── Remote Windows desktop component (1.4.0) ───────────────────────────────
   // Reuses dsh-desktop-control's agent script over SSH instead of shipping a
   // second desktop implementation. The package is located once at load time; the
-  // "is it enabled" half is re-asked on every gate evaluation, so disabling the
-  // prerequisite in the plugins page hides this group immediately.
+  // "is it enabled" half is re-asked whenever a layer is recomputed (the layer
+  // subscribes to `tools/change`), so disabling the prerequisite in the plugins
+  // page hides this group instead of waiting for a restart.
   let remoteDesktopSummary = 'disabled';
   if (readOption(config, 'remoteDesktop', true) !== false) {
     const located = locateDesktopControl({
@@ -376,19 +363,25 @@ export function apply(ctx, config) {
         logger: ctx.logger ?? null,
       });
       const remoteTools = buildRemoteDesktopTools({ service, remote, options: remoteOptions });
-      const remoteGate = createSkillGate(ctx, {
+      const remoteLayer = createSkillLayer(ctx, {
         skillName: REMOTE_DESKTOP_SKILL_NAME,
-        toolNames: remoteTools.map((definition) => definition.name),
+        tools: remoteTools,
         enabled: true,
         available: () => desktopControlRegistered(ctx),
       });
-      for (const definition of remoteTools) {
-        const leased = withConnectionLease(definition, service);
-        ctx.effect(
-          () => ctx.tools.register(leased, remoteGate === undefined ? {} : { when: remoteGate }),
-          `dsh-ssh: tool ${definition.name}`,
-        );
-      }
+      ctx.effect(
+        () => {
+          const off = ctx.tools.include(remoteLayer.view);
+          return () => {
+            try {
+              off?.();
+            } finally {
+              remoteLayer.dispose();
+            }
+          };
+        },
+        'dsh-ssh: on-demand tool layer ssh-remote-desktop',
+      );
       ctx.inject(['skills'], (scoped) => {
         scoped.effect(() => scoped.skills.register(REMOTE_DESKTOP_SKILL_DEFINITION), 'dsh-ssh: skill ssh-remote-desktop');
       });
@@ -435,7 +428,7 @@ export function apply(ctx, config) {
   });
 
   ctx.logger?.info?.(
-    `dsh-ssh: ready (${definitions.length} tools ${gate === undefined ? 'always-on' : `on-demand via skill "${SKILL_NAME}"`}, `
+    `dsh-ssh: ready (${definitions.length} tools ${layer === undefined ? 'always-on' : `on-demand via skill "${SKILL_NAME}"`}, `
     + `remote desktop: ${remoteDesktopSummary}, dshHome=${dshHome}, secretStore=${service.secrets.kind}, build=${BUILD})`,
   );
 }

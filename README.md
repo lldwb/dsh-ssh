@@ -122,7 +122,7 @@ npm install
 
 八个 `ssh_*` 工具**平时不在模型工具表里**。模型加载插件自带的 `ssh-remote` skill 后，工具从**下一个模型步**才出现。
 
-- **为什么**：八个工具的 schema 加起来约 **两万字符**，每次请求都带；而「连另一台机器」是情境型能力，多数回合根本用不到。DSH 没有插件级的常驻/按需开关，官方支持的做法就是工具级 skill 门控（`tools.register(def, { when })`，官方 `dsh-tool-office` 同款）。
+- **为什么**：八个工具的 schema 加起来约 **两万字符**，每次请求都带；而「连另一台机器」是情境型能力，多数回合根本用不到。DSH 没有插件级的常驻/按需开关，做法是把工具放进一层「按 Agent 可见」的注册表（`ctx.tools.include(view)`，官方 `AgentToolRegistry` 同款语义）。
 - **怎么触发**：模型用 `skill` 工具加载 `ssh-remote`，或用户在输入框 `/ssh-remote`。另外 resume / fork 之后，请求头里已经声明过本插件工具（说明上一段对话正在用它）也算已激活。
 - **自带技能**：`lib/skill.mjs` + `lib/skill-content.md` 通过 `ctx.skills.register()` 注册，内容是一份使用说明书——`ssh_host` 先建档（密码进凭据库、不要在会话里贴）→ `ssh_exec` 跑单命令 / `ssh_upload` · `ssh_download` 传文件 / `ssh_job` 跑长任务，以及 `ssh_fetch` 的 `local-relay` 与 `remote-direct` 该选哪个、什么时候**不该**用本工具集；要让 `git` / `rsync` / `git-annex` 这类外部程序也能走 SSH，先用 `ssh_setup action="apply"`。
 - **想恢复常驻**：把该行 config 的 `onDemand` 设成 `false`：
@@ -138,10 +138,10 @@ npm install
       onDemand: false
   ```
 
-  然后在「设置 → 插件」里把本插件**禁用再启用**（或重启 dsh）——门控在**插件加载时**决定注册方式，它不是 volatile，改值不会在下一次工具调用就生效。
+  然后在「设置 → 插件」里把本插件**禁用再启用**（或重启 dsh）——可见性层在**插件加载时**建立，它不是 volatile，改值不会在下一次工具调用就生效。
 - **fail-open 边界**：该模式里 agent 看不到 `skill` 工具时（`minimal` 等）**不门控**，八个工具保持常驻（判据是 `ctx.tools.get('skill', agent)`，不是宿主平面的 `ctx.get('skills')`——后者在 web 组合里看不到 preset 内注册的 skill 服务）。
 - **已知边界**：工具出现在「下一个模型步」而不是「同一步」，所以加载完技能的那一步很可能还调不到 `ssh_*`；技能正文里已经写明这一点，不要把它当成能力缺失。PTC 模式下请求头只记 `run_code`，恢复/分叉后需要在会话里重新加载一次技能。
-- **远程桌面的两个工具是第二组**：它们由 `ssh-remote-desktop` 门控（加载 `ssh-remote` **不会**顺带放出它们），并且在 `dsh-desktop-control` 被禁用时对下一步立即隐藏（门控在每一步重新问一次工具注册表）。组件未安装 `dsh-desktop-control` 时整组不注册，插件其余部分照常工作。
+- **远程桌面的两个工具是第二组**：它们由 `ssh-remote-desktop` 门控（加载 `ssh-remote` **不会**顺带放出它们），并且在 `dsh-desktop-control` 被禁用时隐藏（可见性层订阅注册表变化，前置插件一停用就重算）。组件未安装 `dsh-desktop-control` 时整组不挂这一层，插件其余部分照常工作。
 
 ## 工具参考
 
@@ -719,11 +719,12 @@ ssh_desktop_screen { action: "screenshot", host: "win-pc" }        # 复核
 
 ```text
 dsh-ssh/
-├── index.js            # Host 半：Config、按需门控、工具注册、设置页策略、RPC 接线
+├── index.js            # Host 半：Config、按需工具层、工具注册、设置页策略、RPC 接线
 ├── client.js           # Client 半：设置页（浏览器端）
 ├── lib/
+│   ├── on-demand.mjs   # 按 Agent 可见的工具层（ctx.tools.include(view) + 事件重算）
 │   ├── tools.mjs       # 六个工具定义（严格 JSON Schema，含返回值校验）
-│   ├── skill.mjs       # `ssh-remote` 运行时 skill（说明书 + 门控的触发点）
+│   ├── skill.mjs       # `ssh-remote` 运行时 skill（说明书 + 放行的触发点）
 │   ├── skill-content.md # skill 正文（模型加载后才看到的 markdown）
 │   ├── service.mjs     # 档案 + 凭据 + 连接池的统一服务层
 │   ├── profiles.mjs    # servers.json 的读取、校验与原子写入

@@ -667,26 +667,43 @@ test('ssh_desktop_action validates its own arguments before touching the remote'
 /**
  * Mount `apply()` with a mock context.
  *
+ * DSH 0.3.0-rc.1 removed `register(def, { when })`: each group is now a view
+ * included with `ctx.tools.include(view)`, and visibility is recomputed on events.
+ *
  * @param {{
  *   config?: object,
  *   dshHome: string,
  *   desktopRegisteredRef: { value: boolean },
  *   skillVisibleRef: { value: boolean },
  * }} options - harness state.
- * @returns {{ registrations: any[], skills: any[], emit: Function, agents: Map<string, any> }} the harness.
+ * @returns {{
+ *   registrations: any[],
+ *   includes: any[],
+ *   skills: any[],
+ *   emit: Function,
+ *   agents: Map<string, any>,
+ * }} the harness.
  */
 function mountApply(options) {
   const registrations = [];
+  const includes = [];
   const handlers = new Map();
   const skills = [];
   const agents = new Map();
   const tools = {
-    register(tool, registrationOptions = {}) {
-      const entry = { tool, options: registrationOptions };
+    register(tool) {
+      const entry = { tool };
       registrations.push(entry);
       return () => {
         const index = registrations.indexOf(entry);
         if (index >= 0) registrations.splice(index, 1);
+      };
+    },
+    include(view) {
+      includes.push(view);
+      return () => {
+        const index = includes.indexOf(view);
+        if (index >= 0) includes.splice(index, 1);
       };
     },
     get(name) {
@@ -710,7 +727,9 @@ function mountApply(options) {
       return () => undefined;
     },
     get(name) {
-      if (name === 'agents') return { get: (id) => agents.get(id) };
+      if (name === 'agents') {
+        return { get: (id) => agents.get(id), list: () => [...agents.values()] };
+      }
       return undefined;
     },
     inject(names, callback) {
@@ -733,6 +752,7 @@ function mountApply(options) {
   apply(base, options.config);
   return {
     registrations,
+    includes,
     skills,
     agents,
     emit(event, ...args) {
@@ -754,39 +774,44 @@ test('two on-demand groups: loading one skill must not reveal the other', async 
     const skillVisibleRef = { value: true };
     const harness = mountApply({ dshHome, desktopRegisteredRef, skillVisibleRef, config: {} });
 
-    const names = harness.registrations.map((entry) => entry.tool.name).sort();
+    // Two layers: ssh-remote and ssh-remote-desktop (prerequisite found at load time).
+    assert.equal(harness.includes.length, 2, 'each group gets its own on-demand layer');
+    const [sshView, remoteView] = harness.includes;
+    assert.equal(harness.registrations.length, 0, 'nothing is registered directly when on-demand is on');
+
+    const names = sshView.getAll().map((tool) => tool.name).sort();
     assert.deepEqual(names, [...[
       'ssh_host', 'ssh_exec', 'ssh_upload', 'ssh_download', 'ssh_fetch', 'ssh_job', 'ssh_deps', 'ssh_setup',
-      'ssh_desktop_screen', 'ssh_desktop_action',
     ]].sort());
-
-    const remoteNames = ['ssh_desktop_screen', 'ssh_desktop_action'];
-    const remoteEntries = harness.registrations.filter((entry) => remoteNames.includes(entry.tool.name));
-    assert.equal(remoteEntries.length, 2);
-    for (const entry of remoteEntries) assert.equal(typeof entry.options.when, 'function');
-
-    /** A gate is identified by its own evaluation, not by which entry holds it. */
-    const sshEntry = harness.registrations.find((entry) => entry.tool.name === 'ssh_host');
-    const sshGate = sshEntry.options.when;
-    const remoteGate = remoteEntries[0].options.when;
+    assert.deepEqual(
+      remoteView.getAll().map((tool) => tool.name).sort(),
+      ['ssh_desktop_action', 'ssh_desktop_screen'],
+      'the remote group is its own layer',
+    );
 
     const agent = { session: { id: 's1', requestHeader: () => ({ tools: [] }) } };
-    assert.equal(sshGate({ agent }), false, 'ssh tools hide before their skill is loaded');
-    assert.equal(remoteGate({ agent }), false, 'remote tools hide before their skill is loaded');
+    harness.agents.set('s1', agent);
+    harness.emit('agent/created', { agent });
+    assert.deepEqual(sshView.getAll(agent), [], 'ssh tools hide before their skill is loaded');
+    assert.deepEqual(remoteView.getAll(agent), [], 'remote tools hide before their skill is loaded');
 
     harness.emit('tools/result', { name: 'skill', agent, arguments: { name: 'ssh-remote' } }, { isError: false });
-    assert.equal(sshGate({ agent }), true, 'loading ssh-remote enables the ssh group');
-    assert.equal(remoteGate({ agent }), false, 'loading ssh-remote must NOT enable the remote group');
+    assert.equal(sshView.getAll(agent).length, 8, 'loading ssh-remote enables the ssh group');
+    assert.deepEqual(remoteView.getAll(agent), [], 'loading ssh-remote must NOT enable the remote group');
 
     harness.emit('tools/result', { name: 'skill', agent, arguments: { name: REMOTE_DESKTOP_SKILL_NAME } }, { isError: false });
-    assert.equal(remoteGate({ agent }), true);
-    assert.equal(sshGate({ agent }), true);
+    assert.equal(remoteView.getAll(agent).length, 2, 'its own skill enables the remote group');
+    assert.equal(sshView.getAll(agent).length, 8);
 
-    // Disabling the prerequisite hides the remote group on the next step.
+    // Disabling the prerequisite hides the remote group on the next recompute
+    // (the layer subscribes to tools/change when it declares `available`).
     desktopRegisteredRef.value = false;
-    assert.equal(remoteGate({ agent }), false, 'a disabled dsh-desktop-control must hide the remote tools');
-    assert.equal(sshGate({ agent }), true, 'the ssh group is unaffected');
+    harness.emit('tools/change');
+    assert.deepEqual(remoteView.getAll(agent), [], 'a disabled dsh-desktop-control must hide the remote tools');
+    assert.equal(sshView.getAll(agent).length, 8, 'the ssh group is unaffected');
     desktopRegisteredRef.value = true;
+    harness.emit('tools/change');
+    assert.equal(remoteView.getAll(agent).length, 2, 're-enabling the prerequisite restores the group');
 
     const skills = harness.skills.map((definition) => definition.name).sort();
     assert.deepEqual(skills, ['ssh-remote', 'ssh-remote-desktop']);
@@ -809,7 +834,9 @@ test('remoteDesktop:false registers neither the remote tools nor the skill', asy
       skillVisibleRef: { value: true },
       config: { remoteDesktop: false },
     });
-    const names = harness.registrations.map((entry) => entry.tool.name);
+    // Only the ssh-remote layer exists; the remote tools never enter any view.
+    assert.equal(harness.includes.length, 1, 'remoteDesktop:false adds no second layer');
+    const names = harness.includes[0].getAll().map((tool) => tool.name);
     assert.equal(names.length, 8, `expected the eight ssh tools, got ${names.join(',')}`);
     assert.equal(harness.skills.length, 1);
     assert.equal(harness.skills[0].name, 'ssh-remote');
@@ -832,11 +859,9 @@ test('without an installed dsh-desktop-control the component stays inactive with
       skillVisibleRef: { value: true },
       config: {},
     });
-    assert.equal(harness.registrations.length, 8);
+    assert.equal(harness.includes.length, 1, 'no prerequisite → no remote layer');
+    assert.equal(harness.includes[0].getAll().length, 8, 'the ssh group still works');
     assert.equal(harness.skills.length, 1);
-    // The ssh group still works.
-    const sshEntry = harness.registrations.find((entry) => entry.tool.name === 'ssh_host');
-    assert.equal(typeof sshEntry.options.when, 'function');
   } finally {
     if (previousHome === undefined) delete process.env.DSH_HOME;
     else process.env.DSH_HOME = previousHome;
